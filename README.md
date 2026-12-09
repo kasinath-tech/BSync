@@ -23,15 +23,25 @@ Download the latest installers directly from the [GitHub Releases](https://githu
 - **Android:** `BSync-android.apk` (Android 10+ / API 29+)
 - **macOS:** `BSync-macOS.dmg` (macOS 14 Sonoma+ / Apple Silicon & Intel)
 
-### 1. Install on macOS (`BSync-macOS.dmg`)
-1. Open `BSync-macOS.dmg` and drag **BSync.app** into **Applications**.
+### 1. macOS Installation
+
+#### Option 1: Install via Homebrew (Recommended — No Gatekeeper Warning)
+Homebrew automatically clears quarantine attributes on install, avoiding any macOS Gatekeeper warning:
+```bash
+brew tap kasinath-tech/tap
+brew install --cask kasinath-tech/tap/bsync
+```
+
+#### Option 2: Manual Download (`BSync-macOS.dmg`)
+1. Download `BSync-macOS.dmg` from [GitHub Releases](https://github.com/kasinath-tech/BSync/releases), open it, and drag **BSync.app** into **Applications**.
 2. Because open-source builds are ad-hoc signed, bypass macOS Gatekeeper once on first launch:
    - **Option A:** Right-click (or Control-click) **BSync.app** in Applications → **Open** → **Open**.
    - **Option B:** Run in Terminal:
      ```bash
      xattr -cr /Applications/BSync.app
      ```
-3. Grant **Bluetooth** access when prompted, and leave **Launch at Login** enabled in the BSync window for silent background startup on reboot.
+
+After installing (via either option), open **BSync**, grant **Bluetooth** access when prompted, and leave **Launch at Login** enabled for silent background startup on reboot.
 
 ### 2. Install & Configure on Android (`BSync-android.apk`)
 1. Install `BSync-android.apk` on your Android phone and open **BSync**.
