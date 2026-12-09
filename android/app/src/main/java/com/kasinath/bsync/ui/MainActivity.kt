@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -36,8 +35,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -50,10 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -133,11 +127,6 @@ private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
                 }
                 viewModel.setSyncEnabled(enabled)
             }
-        )
-
-        PairingCodeCard(
-            code = uiState.pairingCode,
-            onCodeChange = viewModel::updatePairingCode
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -310,76 +299,6 @@ private fun MasterToggleCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
                     uncheckedTrackColor = BSyncColors.TrackOff,
                     uncheckedBorderColor = BSyncColors.ElevatedBorder
                 )
-            )
-        }
-    }
-}
-
-@Composable
-private fun PairingCodeCard(
-    code: String,
-    onCodeChange: (String) -> Unit
-) {
-    Surface(
-        color = BSyncColors.Surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, BSyncColors.CardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Mac Pairing Code",
-                    color = BSyncColors.PrimaryText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Text(
-                    text = if (code.length == 6) "Ready (6/6)" else "${code.length}/6 digits",
-                    color = if (code.length == 6) BSyncColors.PrimaryText else BSyncColors.SecondaryText,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            OutlinedTextField(
-                value = code,
-                onValueChange = onCodeChange,
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = "Enter 6-digit code shown on Mac",
-                        color = BSyncColors.SecondaryText,
-                        fontSize = 13.sp
-                    )
-                },
-                textStyle = TextStyle(
-                    color = BSyncColors.PrimaryText,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 4.sp
-                ),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = BSyncColors.Background,
-                    unfocusedContainerColor = BSyncColors.Background,
-                    focusedBorderColor = BSyncColors.PrimaryText,
-                    unfocusedBorderColor = BSyncColors.ElevatedBorder,
-                    cursorColor = BSyncColors.PrimaryText
-                ),
-                modifier = Modifier.fillMaxWidth()
             )
         }
     }

@@ -139,6 +139,7 @@ class BSyncBleGattServer(private val context: Context) {
         ) {
             if (!hasConnectPermission()) return
             if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                ensureOsBonding(device)
                 gattServer?.sendResponse(
                     device,
                     requestId,
@@ -164,6 +165,7 @@ class BSyncBleGattServer(private val context: Context) {
         ) {
             if (!hasConnectPermission()) return
             if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                ensureOsBonding(device)
                 gattServer?.sendResponse(
                     device,
                     requestId,
@@ -197,6 +199,7 @@ class BSyncBleGattServer(private val context: Context) {
         ) {
             if (!hasConnectPermission()) return
             if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                ensureOsBonding(device)
                 if (responseNeeded) {
                     gattServer?.sendResponse(
                         device,
@@ -286,15 +289,17 @@ class BSyncBleGattServer(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private fun ensureOsBonding(device: BluetoothDevice) {
+        if (!hasConnectPermission()) return
+        if (device.bondState == BluetoothDevice.BOND_NONE) {
+            runCatching { device.createBond() }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     fun enqueuePayload(payload: BSyncPayload) {
         if (!isStarted || subscribedDevices.isEmpty() || !hasConnectPermission()) return
-        val pairingCode = BSyncPreferences.getPairingCode(context)
-        val authenticatedPayload = if (payload.token.isBlank()) {
-            payload.copy(token = pairingCode)
-        } else {
-            payload
-        }
-        val jsonBytes = authenticatedPayload.toJsonBytes()
+        val jsonBytes = payload.toJsonBytes()
         for ((address, device) in subscribedDevices) {
             if (device.bondState != BluetoothDevice.BOND_BONDED) continue
             val mtu = deviceMtus[address] ?: BSyncProtocol.DEFAULT_MTU

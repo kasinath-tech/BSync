@@ -13,8 +13,7 @@ struct BlePacketReassemblerTests {
             appName: "Messages",
             title: "Bank",
             body: "Your OTP is 839201.",
-            timestamp: 1_765_288_392_000,
-            token: "482910"
+            timestamp: 1_765_288_392_000
         )
 
         let packet = try makePackets(for: event, messageId: 7, maxBodyBytes: 500)
@@ -22,7 +21,6 @@ struct BlePacketReassemblerTests {
 
         let decoded = reassembler.ingest(packet[0])
         #expect(decoded == event)
-        #expect(decoded?.token == "482910")
     }
 
     @Test("Multi-chunk out-of-order reassembly for long OTP body")

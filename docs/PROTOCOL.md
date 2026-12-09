@@ -84,8 +84,7 @@ Every reassembled message is a single JSON object with the following fields:
   "appName": "Messages",
   "title": "Bank Alert",
   "body": "Your one-time verification code is 482910.",
-  "timestamp": 1765288392000,
-  "token": "482910"
+  "timestamp": 1765288392000
 }
 ```
 
@@ -99,7 +98,6 @@ Every reassembled message is a single JSON object with the following fields:
 | `title` | `String` | Notification title, sender name, or caller display name / `"Incoming Call"` |
 | `body` | `String` | Full unredacted message body (including OTPs) or caller phone number; empty string `""` if unavailable |
 | `timestamp` | `Long` (64-bit integer) | Unix epoch timestamp in milliseconds (`System.currentTimeMillis()`) |
-| `token` | `String` | 6-digit pairing code displayed on macOS (`blePairingCode`); macOS drops any payload whose `token` does not match |
 
 ### Event Type Semantics
 - `"notification"`: Triggers an ephemeral top-right notification pop-up on macOS displaying `appName`, `title`, and full selectable `body`.
