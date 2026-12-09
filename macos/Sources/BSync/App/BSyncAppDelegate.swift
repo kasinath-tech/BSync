@@ -57,6 +57,12 @@ final class BSyncAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             let rootView = StatusPairingView(
                 bleManager: bleManager,
                 loginItemManager: loginItemManager,
+                onShowNotificationsChanged: { [weak self] enabled in
+                    self?.overlayManager.setShowNotificationsEnabled(enabled)
+                },
+                onShowCallsChanged: { [weak self] enabled in
+                    self?.overlayManager.setShowCallsEnabled(enabled)
+                },
                 onQuit: { NSApp.terminate(nil) }
             )
             let hostingController = NSHostingController(rootView: rootView)

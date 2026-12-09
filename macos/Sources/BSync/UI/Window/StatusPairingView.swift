@@ -4,27 +4,39 @@ import SwiftUI
 struct StatusPairingView: View {
     @ObservedObject var bleManager: BSyncBleManager
     @ObservedObject var loginItemManager: LoginItemManager
+    let onShowNotificationsChanged: (Bool) -> Void
+    let onShowCallsChanged: (Bool) -> Void
     let onQuit: () -> Void
+
+    @AppStorage("showNotifications") private var showNotifications: Bool = true
+    @AppStorage("showCalls") private var showCalls: Bool = true
 
     private let mutedGray = Color(red: 0.557, green: 0.557, blue: 0.576) // #8E8E93
     private let cardBorder = Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
     private let subtleSurface = Color(red: 0.06, green: 0.06, blue: 0.065)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             headerSection
             pairedDeviceSection
+            displayControlsSection
             nearbyDevicesSection
             launchAtLoginSection
             Spacer(minLength: 4)
             footerSection
         }
         .padding(22)
-        .frame(width: 420, height: 535)
+        .frame(width: 420, height: 645)
         .background(Color.black)
         .preferredColorScheme(.dark)
         .onAppear {
             loginItemManager.refreshStatus()
+        }
+        .onChange(of: showNotifications) { _, enabled in
+            onShowNotificationsChanged(enabled)
+        }
+        .onChange(of: showCalls) { _, enabled in
+            onShowCallsChanged(enabled)
         }
     }
 
@@ -128,6 +140,66 @@ struct StatusPairingView: View {
                     .lineLimit(2)
             }
         }
+    }
+
+    private var displayControlsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("DISPLAY CONTROLS")
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.8)
+                .foregroundColor(mutedGray)
+
+            VStack(spacing: 0) {
+                displayToggleRow(
+                    title: "Notification Display",
+                    subtitle: "Show floating banners for incoming notifications",
+                    isOn: $showNotifications
+                )
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 1)
+
+                displayToggleRow(
+                    title: "Call Display",
+                    subtitle: "Show Dynamic Island pill for incoming calls",
+                    isOn: $showCalls
+                )
+            }
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            )
+        }
+    }
+
+    private func displayToggleRow(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(mutedGray)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(.white)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
     private var nearbyDevicesSection: some View {
