@@ -77,10 +77,10 @@ struct NotificationPopupView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color(red: 0.173, green: 0.173, blue: 0.180), lineWidth: 1) // #2C2C2E
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 6)
-        .offset(x: viewState.isVisible ? 0 : 28)
+        .offset(x: viewState.isVisible ? 0 : 40)
         .opacity(viewState.isVisible ? 1.0 : 0.0)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -88,7 +88,7 @@ struct NotificationPopupView: View {
             onHoverChanged(hovering)
         }
         .onAppear {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 viewState.isVisible = true
             }
         }

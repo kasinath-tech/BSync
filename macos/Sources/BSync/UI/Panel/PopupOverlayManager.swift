@@ -8,11 +8,11 @@ final class PopupOverlayManager {
         let id: String
         let panel: FloatingPanel
         let viewState: NotificationPopupViewState
-        var dismissTask: Task<Void, Never>?
+        var dismissWorkItem: DispatchWorkItem?
         var isHovered: Bool
     }
 
-    private static let autoDismissSeconds: TimeInterval = 8.0
+    private static let autoDismissSeconds: TimeInterval = 5.0
     private static let maxVisibleNotifications = 5
     private static let panelPadding: CGFloat = 12 // matches SwiftUI outer shadow padding
 
@@ -42,9 +42,10 @@ final class PopupOverlayManager {
         let hostingView = NSHostingView(rootView: view)
         let fittingSize = hostingView.fittingSize
 
+        // Hug right beneath the macOS menu bar / notch area at top center.
         let visibleFrame = screen.visibleFrame
         let originX = visibleFrame.midX - (fittingSize.width / 2.0)
-        let originY = visibleFrame.maxY - fittingSize.height + 6.0
+        let originY = visibleFrame.maxY - fittingSize.height
 
         let frame = NSRect(x: originX, y: originY, width: fittingSize.width, height: fittingSize.height)
         let panel = FloatingPanel(contentRect: frame)
@@ -58,11 +59,18 @@ final class PopupOverlayManager {
 
     private func dismissCallPopup() {
         guard let panel = callPanel else { return }
+        let viewState = callViewState
         callPanel = nil
         callViewState = nil
 
+        if let viewState {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                viewState.isVisible = false
+            }
+        }
+
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.20
+            context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak panel] in
@@ -87,7 +95,7 @@ final class PopupOverlayManager {
         // Deduplicate by event.id if Android reposts an update to the same notification key.
         if let existingIndex = activeNotifications.firstIndex(where: { $0.id == event.id }) {
             let existing = activeNotifications.remove(at: existingIndex)
-            existing.dismissTask?.cancel()
+            existing.dismissWorkItem?.cancel()
             existing.panel.orderOut(nil)
             existing.panel.contentView = nil
             existing.panel.close()
@@ -95,7 +103,7 @@ final class PopupOverlayManager {
 
         while activeNotifications.count >= Self.maxVisibleNotifications {
             let oldest = activeNotifications.removeLast()
-            oldest.dismissTask?.cancel()
+            oldest.dismissWorkItem?.cancel()
             oldest.panel.orderOut(nil)
             oldest.panel.contentView = nil
             oldest.panel.close()
@@ -124,7 +132,7 @@ final class PopupOverlayManager {
             id: entryId,
             panel: panel,
             viewState: viewState,
-            dismissTask: nil,
+            dismissWorkItem: nil,
             isHovered: false
         )
         activeNotifications.insert(entry, at: 0)
@@ -137,8 +145,8 @@ final class PopupOverlayManager {
         guard let index = activeNotifications.firstIndex(where: { $0.id == id }) else { return }
         activeNotifications[index].isHovered = hovered
         if hovered {
-            activeNotifications[index].dismissTask?.cancel()
-            activeNotifications[index].dismissTask = nil
+            activeNotifications[index].dismissWorkItem?.cancel()
+            activeNotifications[index].dismissWorkItem = nil
         } else {
             scheduleAutoDismiss(for: id)
         }
@@ -146,24 +154,33 @@ final class PopupOverlayManager {
 
     private func scheduleAutoDismiss(for id: String) {
         guard let index = activeNotifications.firstIndex(where: { $0.id == id }) else { return }
-        activeNotifications[index].dismissTask?.cancel()
-        activeNotifications[index].dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Self.autoDismissSeconds))
-            guard let self, !Task.isCancelled else { return }
-            if let current = self.activeNotifications.first(where: { $0.id == id }), !current.isHovered {
-                self.dismissNotification(id: id)
+        activeNotifications[index].dismissWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let current = self.activeNotifications.first(where: { $0.id == id }), !current.isHovered {
+                    self.dismissNotification(id: id)
+                }
             }
         }
+        activeNotifications[index].dismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoDismissSeconds, execute: workItem)
     }
 
     private func dismissNotification(id: String) {
         guard let index = activeNotifications.firstIndex(where: { $0.id == id }) else { return }
         let removed = activeNotifications.remove(at: index)
-        removed.dismissTask?.cancel()
+        removed.dismissWorkItem?.cancel()
+
+        let viewState = removed.viewState
+        withAnimation(.easeInOut(duration: 0.20)) {
+            viewState.isVisible = false
+        }
 
         let panel = removed.panel
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.18
+            context.duration = 0.20
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak panel] in

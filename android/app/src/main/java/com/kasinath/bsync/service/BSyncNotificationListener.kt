@@ -7,8 +7,15 @@ import android.service.notification.StatusBarNotification
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.protocol.BSyncEventType
 import com.kasinath.bsync.protocol.BSyncPayload
+import java.util.concurrent.ConcurrentHashMap
 
 class BSyncNotificationListener : NotificationListenerService() {
+
+    private companion object {
+        const val DEDUP_WINDOW_MS = 3_000L
+    }
+
+    private val recentNotifications = ConcurrentHashMap<String, Long>()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -25,6 +32,10 @@ class BSyncNotificationListener : NotificationListenerService() {
         if (statusBarNotification.packageName == packageName) return
 
         val notification = statusBarNotification.notification ?: return
+
+        // Ignore group summary notifications (e.g., WhatsApp "2 new messages" container banners).
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
         val extras = notification.extras ?: return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -50,6 +61,10 @@ class BSyncNotificationListener : NotificationListenerService() {
             if (handledAsActiveCall) return
         }
 
+        val now = System.currentTimeMillis()
+        val dedupKey = "${statusBarNotification.packageName}|$title|${text ?: body}"
+        if (isDuplicateWithinWindow(dedupKey, now)) return
+
         val appName = resolveAppLabel(statusBarNotification.packageName)
         val payload = BSyncPayload(
             id = statusBarNotification.key ?: "${statusBarNotification.packageName}:${statusBarNotification.id}",
@@ -57,10 +72,20 @@ class BSyncNotificationListener : NotificationListenerService() {
             appName = appName,
             title = title,
             body = body,
-            timestamp = statusBarNotification.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
+            timestamp = statusBarNotification.postTime.takeIf { it > 0 } ?: now
         )
 
         BSyncEventBus.emit(payload)
+    }
+
+    private fun isDuplicateWithinWindow(dedupKey: String, nowMs: Long): Boolean {
+        recentNotifications.entries.removeIf { (_, timestamp) -> (nowMs - timestamp) >= DEDUP_WINDOW_MS }
+        val previousTimestamp = recentNotifications.putIfAbsent(dedupKey, nowMs)
+        if (previousTimestamp != null && (nowMs - previousTimestamp) < DEDUP_WINDOW_MS) {
+            return true
+        }
+        recentNotifications[dedupKey] = nowMs
+        return false
     }
 
     private fun resolveAppLabel(pkgName: String): String {
