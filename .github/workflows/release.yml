@@ -106,3 +106,55 @@ jobs:
           files: |
             release-assets/BSync-android.apk
             release-assets/BSync-macOS.dmg
+
+  update-homebrew-tap:
+    name: Update Homebrew Tap
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: bsync-macos
+          path: dmg-artifacts
+
+      - name: Checkout kasinath-tech/homebrew-tap
+        uses: actions/checkout@v4
+        with:
+          repository: kasinath-tech/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          ref: main
+          path: homebrew-tap
+
+      - name: Update Casks/bsync.rb version and SHA-256
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          SHA256=$(shasum -a 256 dmg-artifacts/BSync-macOS.dmg | awk '{print $1}')
+          echo "Computed SHA256=${SHA256} for v${VERSION}"
+
+          cd homebrew-tap
+          sed -i -E "s|^([[:space:]]*version[[:space:]]+\")[^\"]*(\")|\1${VERSION}\2|" Casks/bsync.rb
+          sed -i -E "s|^([[:space:]]*sha256[[:space:]]+).*|\1\"${SHA256}\"|" Casks/bsync.rb
+
+          grep -Eq "^[[:space:]]*version \"${VERSION}\"" Casks/bsync.rb
+          grep -Eq "^[[:space:]]*sha256 \"${SHA256}\"" Casks/bsync.rb
+          git diff Casks/bsync.rb
+
+      - name: Commit and push updated cask
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet Casks/bsync.rb; then
+            echo "Casks/bsync.rb already up to date at v${VERSION}; nothing to commit."
+            exit 0
+          fi
+          git add Casks/bsync.rb
+          git commit -m "Update bsync to v${VERSION}"
+          git push origin main

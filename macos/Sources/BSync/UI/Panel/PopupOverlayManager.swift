@@ -5,7 +5,10 @@ import SwiftUI
 @MainActor
 final class PopupOverlayManager {
     private static let autoDismissSeconds: TimeInterval = 5.0
-    private static let maxNotificationPanelHeight: CGFloat = 160.0
+    private static let minNotificationPanelHeight: CGFloat = 64.0
+    private static let maxNotificationPanelHeight: CGFloat = 180.0
+    private static let topMargin: CGFloat = 8.0
+    private static let rightMargin: CGFloat = 8.0
     private static let showNotificationsKey = "showNotifications"
     private static let showCallsKey = "showCalls"
 
@@ -98,7 +101,8 @@ final class PopupOverlayManager {
             self?.dismissCallPopup()
         }
         let hostingView = NSHostingView(rootView: view)
-        let fittingSize = hostingView.fittingSize
+        hostingView.sizingOptions = [.intrinsicContentSize]
+        let fittingSize = hostingView.intrinsicContentSize
 
         // Hug right beneath the macOS menu bar / notch area at top center.
         let visibleFrame = screen.visibleFrame
@@ -131,9 +135,8 @@ final class PopupOverlayManager {
         if let panel = notificationPanel,
            let hostingView = notificationHostingView,
            let state = notificationState {
-            // Immediately replace the currently visible notification in-place.
             state.isVisible = true
-            withAnimation(.easeInOut(duration: 0.18)) {
+            withAnimation(.easeInOut(duration: 0.16)) {
                 hostingView.rootView = NotificationPopupView(
                     event: event,
                     state: state,
@@ -142,7 +145,7 @@ final class PopupOverlayManager {
                     }
                 )
             }
-            resizeNotificationPanel(panel: panel, hostingView: hostingView, animated: true)
+            resizeNotificationPanel(panel: panel, hostingView: hostingView)
             panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         } else {
@@ -155,6 +158,7 @@ final class PopupOverlayManager {
                 }
             )
             let hostingView = NSHostingView(rootView: view)
+            hostingView.sizingOptions = [.intrinsicContentSize]
             let panel = FloatingPanel(contentRect: .zero)
             panel.contentView = hostingView
 
@@ -162,7 +166,7 @@ final class PopupOverlayManager {
             notificationHostingView = hostingView
             notificationPanel = panel
 
-            resizeNotificationPanel(panel: panel, hostingView: hostingView, animated: false)
+            resizeNotificationPanel(panel: panel, hostingView: hostingView)
             panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
@@ -212,30 +216,31 @@ final class PopupOverlayManager {
 
     private func resizeNotificationPanel(
         panel: FloatingPanel,
-        hostingView: NSHostingView<NotificationPopupView>,
-        animated: Bool
+        hostingView: NSHostingView<NotificationPopupView>
     ) {
         guard let screen = activeScreen() else { return }
+        hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
-        let fittingSize = hostingView.fittingSize
-        let clampedHeight = min(fittingSize.height, Self.maxNotificationPanelHeight)
-        let visibleFrame = screen.visibleFrame
-        let targetFrame = NSRect(
-            x: visibleFrame.maxX - fittingSize.width - 8.0,
-            y: visibleFrame.maxY - clampedHeight - 8.0,
-            width: fittingSize.width,
-            height: clampedHeight
-        )
 
-        if animated && panel.isVisible {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(targetFrame, display: true)
-            }
-        } else {
-            panel.setFrame(targetFrame, display: true)
-        }
+        let intrinsicSize = hostingView.intrinsicContentSize
+        let panelWidth = max(intrinsicSize.width, NotificationPopupView.cardWidth + 16.0)
+        let exactHeight = min(
+            max(intrinsicSize.height, Self.minNotificationPanelHeight),
+            Self.maxNotificationPanelHeight
+        )
+        let screenMaxY = screen.visibleFrame.maxY
+        let panelX = screen.visibleFrame.maxX - Self.rightMargin - panelWidth
+
+        panel.setFrame(
+            NSRect(
+                x: panelX,
+                y: screenMaxY - Self.topMargin - exactHeight,
+                width: panelWidth,
+                height: exactHeight
+            ),
+            display: true,
+            animate: false
+        )
     }
 
     private func activeScreen() -> NSScreen? {

@@ -14,7 +14,8 @@ data class BSyncPayload(
     val appName: String,
     val title: String,
     val body: String,
-    val timestamp: Long
+    val timestamp: Long,
+    val token: String = ""
 ) {
     fun toJsonBytes(): ByteArray {
         val json = JSONObject().apply {
@@ -24,6 +25,7 @@ data class BSyncPayload(
             put("title", title)
             put("body", body)
             put("timestamp", timestamp)
+            put("token", token)
         }
         return json.toString().toByteArray(Charsets.UTF_8)
     }

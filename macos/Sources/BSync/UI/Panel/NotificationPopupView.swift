@@ -11,7 +11,7 @@ struct NotificationPopupView: View {
     @ObservedObject var state: NotificationPopupState
     let onDismiss: () -> Void
 
-    private static let cardWidth: CGFloat = 356
+    static let cardWidth: CGFloat = 356
 
     private var hasTitle: Bool {
         !event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -28,8 +28,7 @@ struct NotificationPopupView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(Color(red: 0.557, green: 0.557, blue: 0.576)) // #8E8E93
                     .lineLimit(1)
-
-                Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
@@ -79,8 +78,8 @@ struct NotificationPopupView: View {
         .transition(.opacity.combined(with: .offset(x: 16)))
         .offset(x: state.isVisible ? 0 : 28)
         .opacity(state.isVisible ? 1.0 : 0.0)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .onAppear {
             withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                 state.isVisible = true

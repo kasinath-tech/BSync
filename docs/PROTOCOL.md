@@ -13,8 +13,8 @@ BSync uses a **strict one-way push** transport over Bluetooth Low Energy (BLE) w
 | :--- | :--- | :--- |
 | **Local Advertising Name** | — | `"BSync"` |
 | **BSync Primary Service** | `B57C0001-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Advertised in primary BLE advertising payload |
-| **Event Push Characteristic** | `B57C0002-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Properties: `NOTIFY` |
-| **CCCD Descriptor** | `00002902-0000-1000-8000-00805f9b34fb` | Properties: `READ_ENCRYPTED \| WRITE_ENCRYPTED` (triggers OS BLE pairing/bonding for encrypted link-layer transport) |
+| **Event Push Characteristic** | `B57C0002-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Properties: `NOTIFY \| READ`; Permissions: `READ_ENCRYPTED_MITM \| WRITE_ENCRYPTED_MITM` |
+| **CCCD Descriptor** | `00002902-0000-1000-8000-00805f9b34fb` | Permissions: `READ_ENCRYPTED_MITM \| WRITE_ENCRYPTED_MITM` (enforces OS-level MITM encrypted BLE bonding) |
 
 ### Advertising & Discovery Strategy
 - **Android Primary Advertising Packet (<= 31 bytes):**
@@ -84,7 +84,8 @@ Every reassembled message is a single JSON object with the following fields:
   "appName": "Messages",
   "title": "Bank Alert",
   "body": "Your one-time verification code is 482910.",
-  "timestamp": 1765288392000
+  "timestamp": 1765288392000,
+  "token": "482910"
 }
 ```
 
@@ -98,6 +99,7 @@ Every reassembled message is a single JSON object with the following fields:
 | `title` | `String` | Notification title, sender name, or caller display name / `"Incoming Call"` |
 | `body` | `String` | Full unredacted message body (including OTPs) or caller phone number; empty string `""` if unavailable |
 | `timestamp` | `Long` (64-bit integer) | Unix epoch timestamp in milliseconds (`System.currentTimeMillis()`) |
+| `token` | `String` | 6-digit pairing code displayed on macOS (`blePairingCode`); macOS drops any payload whose `token` does not match |
 
 ### Event Type Semantics
 - `"notification"`: Triggers an ephemeral top-right notification pop-up on macOS displaying `appName`, `title`, and full selectable `body`.

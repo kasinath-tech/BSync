@@ -131,6 +131,31 @@ class BSyncBleGattServer(private val context: Context) {
         }
 
         @SuppressLint("MissingPermission")
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            if (!hasConnectPermission()) return
+            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
+                    0,
+                    null
+                )
+                return
+            }
+            if (characteristic.uuid != BSyncProtocol.EVENT_CHARACTERISTIC_UUID) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                return
+            }
+            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, ByteArray(0))
+        }
+
+        @SuppressLint("MissingPermission")
         override fun onDescriptorReadRequest(
             device: BluetoothDevice,
             requestId: Int,
@@ -138,6 +163,16 @@ class BSyncBleGattServer(private val context: Context) {
             descriptor: BluetoothGattDescriptor
         ) {
             if (!hasConnectPermission()) return
+            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
+                    0,
+                    null
+                )
+                return
+            }
             if (descriptor.uuid != BSyncProtocol.CCCD_UUID) {
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
                 return
@@ -161,6 +196,18 @@ class BSyncBleGattServer(private val context: Context) {
             value: ByteArray
         ) {
             if (!hasConnectPermission()) return
+            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
+                        0,
+                        null
+                    )
+                }
+                return
+            }
             if (descriptor.uuid != BSyncProtocol.CCCD_UUID) {
                 if (responseNeeded) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
@@ -238,10 +285,18 @@ class BSyncBleGattServer(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun enqueuePayload(payload: BSyncPayload) {
-        if (!isStarted || subscribedDevices.isEmpty()) return
-        val jsonBytes = payload.toJsonBytes()
+        if (!isStarted || subscribedDevices.isEmpty() || !hasConnectPermission()) return
+        val pairingCode = BSyncPreferences.getPairingCode(context)
+        val authenticatedPayload = if (payload.token.isBlank()) {
+            payload.copy(token = pairingCode)
+        } else {
+            payload
+        }
+        val jsonBytes = authenticatedPayload.toJsonBytes()
         for ((address, device) in subscribedDevices) {
+            if (device.bondState != BluetoothDevice.BOND_BONDED) continue
             val mtu = deviceMtus[address] ?: BSyncProtocol.DEFAULT_MTU
             val chunks = chunker.chunk(jsonBytes, mtu)
             for (chunk in chunks) {
@@ -275,13 +330,15 @@ class BSyncBleGattServer(private val context: Context) {
             }
             val characteristic = BluetoothGattCharacteristic(
                 BSyncProtocol.EVENT_CHARACTERISTIC_UUID,
-                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                0
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM or
+                    BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM
             )
             val cccd = BluetoothGattDescriptor(
                 BSyncProtocol.CCCD_UUID,
-                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or
-                    BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
+                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED_MITM or
+                    BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED_MITM
             )
             characteristic.addDescriptor(cccd)
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 
 data class MainUiState(
     val syncEnabled: Boolean = true,
+    val pairingCode: String = "",
     val bleStatus: BleStatusSnapshot = BleStatusSnapshot(BleServerStatus.STOPPED),
     val bluetoothEnabled: Boolean = true,
     val permissions: PermissionChecklistState = PermissionChecklistState()
@@ -52,12 +53,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshAll() {
         val context = getApplication<Application>()
         val syncEnabled = BSyncPreferences.isSyncEnabled(context)
+        val pairingCode = BSyncPreferences.getPairingCode(context)
         val perms = PermissionHelper.inspectPermissions(context)
         val btEnabled = BSyncForegroundService.isBluetoothEnabled(context)
 
         _uiState.update {
             it.copy(
                 syncEnabled = syncEnabled,
+                pairingCode = pairingCode,
                 bluetoothEnabled = btEnabled,
                 permissions = perms
             )
@@ -66,6 +69,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (syncEnabled && perms.bluetoothPermissionsGranted) {
             BSyncForegroundService.startIfPermitted(context)
         }
+    }
+
+    fun updatePairingCode(rawInput: String) {
+        val sanitized = rawInput.filter { it.isDigit() }.take(6)
+        val context = getApplication<Application>()
+        BSyncPreferences.setPairingCode(context, sanitized)
+        _uiState.update { it.copy(pairingCode = sanitized) }
     }
 
     fun setSyncEnabled(enabled: Boolean) {

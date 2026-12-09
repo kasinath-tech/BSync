@@ -10,6 +10,7 @@ struct StatusPairingView: View {
 
     @AppStorage("showNotifications") private var showNotifications: Bool = true
     @AppStorage("showCalls") private var showCalls: Bool = true
+    @AppStorage(BSyncBleManager.pairingCodeDefaultsKey) private var blePairingCode: String = ""
 
     private let mutedGray = Color(red: 0.557, green: 0.557, blue: 0.576) // #8E8E93
     private let cardBorder = Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
@@ -18,19 +19,28 @@ struct StatusPairingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headerSection
-            pairedDeviceSection
-            displayControlsSection
-            nearbyDevicesSection
-            launchAtLoginSection
-            Spacer(minLength: 4)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    pairedDeviceSection
+                    pairingCodeSection
+                    displayControlsSection
+                    nearbyDevicesSection
+                    launchAtLoginSection
+                }
+            }
+
             footerSection
         }
         .padding(22)
-        .frame(width: 420, height: 645)
+        .frame(width: 420, height: 670)
         .background(Color.black)
         .preferredColorScheme(.dark)
         .onAppear {
             loginItemManager.refreshStatus()
+            if blePairingCode.count != 6 {
+                blePairingCode = BSyncBleManager.ensurePairingCodeExists()
+            }
         }
         .onChange(of: showNotifications) { _, enabled in
             onShowNotificationsChanged(enabled)
@@ -139,6 +149,44 @@ struct StatusPairingView: View {
                     .foregroundColor(mutedGray)
                     .lineLimit(2)
             }
+        }
+    }
+
+    private var pairingCodeSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("PAIRING CODE")
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.8)
+                .foregroundColor(mutedGray)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(blePairingCode.isEmpty ? "------" : blePairingCode)
+                        .font(.system(size: 20, weight: .bold, design: .monospaced))
+                        .tracking(4)
+                        .foregroundColor(.white)
+                        .textSelection(.enabled)
+
+                    Text("Enter this 6-digit code in BSync on Android")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(mutedGray)
+                }
+
+                Spacer()
+
+                Button("Regenerate") {
+                    blePairingCode = BSyncBleManager.generateAndStorePairingCode()
+                }
+                .buttonStyle(MonochromeButtonStyle(prominent: false))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            )
         }
     }
 

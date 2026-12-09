@@ -13,6 +13,7 @@ public struct BSyncEvent: Codable, Sendable, Equatable, Identifiable {
     public let title: String
     public let body: String
     public let timestamp: Int64
+    public let token: String?
 
     public init(
         id: String,
@@ -20,7 +21,8 @@ public struct BSyncEvent: Codable, Sendable, Equatable, Identifiable {
         appName: String,
         title: String,
         body: String,
-        timestamp: Int64
+        timestamp: Int64,
+        token: String? = nil
     ) {
         self.id = id
         self.type = type
@@ -28,5 +30,6 @@ public struct BSyncEvent: Codable, Sendable, Equatable, Identifiable {
         self.title = title
         self.body = body
         self.timestamp = timestamp
+        self.token = token
     }
 }

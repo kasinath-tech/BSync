@@ -15,6 +15,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
 
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
+    static let pairingCodeDefaultsKey = "blePairingCode"
 
     private let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
     private let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
@@ -25,11 +26,31 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var rssiById: [UUID: Int] = [:]
     private var advertisedNamesById: [UUID: String] = [:]
     private var activePeripheral: CBPeripheral?
+    private var isEncryptedLinkVerified = false
     private var reconnectTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
 
+    @discardableResult
+    static func ensurePairingCodeExists() -> String {
+        if let existing = UserDefaults.standard.string(forKey: pairingCodeDefaultsKey),
+           existing.count == 6,
+           existing.allSatisfy(\.isNumber) {
+            return existing
+        }
+        return generateAndStorePairingCode()
+    }
+
+    @discardableResult
+    static func generateAndStorePairingCode() -> String {
+        let code = String(format: "%06d", Int.random(in: 100_000...999_999))
+        UserDefaults.standard.set(code, forKey: pairingCodeDefaultsKey)
+        return code
+    }
+
     override init() {
         super.init()
+
+        Self.ensurePairingCodeExists()
 
         if let savedUUID = UserDefaults.standard.string(forKey: Self.pairedUUIDDefaultsKey),
            let uuid = UUID(uuidString: savedUUID) {
@@ -80,6 +101,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     func disconnectActive() {
+        isEncryptedLinkVerified = false
         guard let active = activePeripheral else { return }
         centralManager.cancelPeripheralConnection(active)
         activePeripheral = nil
@@ -89,6 +111,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
 
     func forgetPairedDevice() {
         lastConnectionError = nil
+        isEncryptedLinkVerified = false
         if let active = activePeripheral {
             centralManager.cancelPeripheralConnection(active)
             activePeripheral = nil
@@ -177,6 +200,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     private func connectPeripheral(_ peripheral: CBPeripheral, displayName: String) {
+        isEncryptedLinkVerified = false
         activePeripheral = peripheral
         peripheral.delegate = self
         status = .connecting(deviceName: displayName)
@@ -224,6 +248,7 @@ extension BSyncBleManager: CBCentralManagerDelegate {
                 self.attemptScanAndReconnect()
             case .poweredOff:
                 central.stopScan()
+                self.isEncryptedLinkVerified = false
                 self.activePeripheral = nil
                 self.peripheralsById.removeAll()
                 self.advertisedNamesById.removeAll()
@@ -232,14 +257,17 @@ extension BSyncBleManager: CBCentralManagerDelegate {
                 self.reassembler.reset()
                 self.status = .bluetoothOff
             case .unauthorized:
+                self.isEncryptedLinkVerified = false
                 self.activePeripheral = nil
                 self.reassembler.reset()
                 self.status = .unauthorized
             case .unsupported:
+                self.isEncryptedLinkVerified = false
                 self.activePeripheral = nil
                 self.reassembler.reset()
                 self.status = .unsupported
             case .resetting, .unknown:
+                self.isEncryptedLinkVerified = false
                 self.activePeripheral = nil
                 self.reassembler.reset()
                 self.status = .scanning
@@ -298,6 +326,7 @@ extension BSyncBleManager: CBCentralManagerDelegate {
         let message = error?.localizedDescription
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.isEncryptedLinkVerified = false
             self.activePeripheral = nil
             self.reassembler.reset()
             self.lastConnectionError = message
@@ -313,6 +342,7 @@ extension BSyncBleManager: CBCentralManagerDelegate {
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.isEncryptedLinkVerified = false
             self.activePeripheral = nil
             self.reassembler.reset()
             self.status = .scanning
@@ -356,6 +386,8 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 self.lastConnectionError = "BSync event characteristic not found."
                 return
             }
+            self.isEncryptedLinkVerified = false
+            // Subscribing writes to the MITM-encrypted CCCD descriptor, triggering OS BLE bonding if needed.
             peripheral.setNotifyValue(true, for: characteristic)
         }
     }
@@ -366,19 +398,34 @@ extension BSyncBleManager: CBPeripheralDelegate {
         error: Error?
     ) {
         let isNotifying = characteristic.isNotifying
-        let errMessage = error?.localizedDescription
+        let nsError = error as NSError?
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if let errMessage {
-                self.lastConnectionError = errMessage
+            if let nsError {
+                self.isEncryptedLinkVerified = false
+                if nsError.domain == CBATTErrorDomain &&
+                    (nsError.code == CBATTError.insufficientAuthentication.rawValue ||
+                     nsError.code == CBATTError.insufficientEncryption.rawValue) {
+                    self.lastConnectionError = "Encrypted Bluetooth pairing required. Accept the pairing prompt on both devices."
+                } else if nsError.domain == CBErrorDomain &&
+                            nsError.code == CBError.peerRemovedPairingInformation.rawValue {
+                    self.lastConnectionError = "Bluetooth bond was removed on Android. Forget BSync in macOS Bluetooth settings and pair again."
+                } else {
+                    self.lastConnectionError = nsError.localizedDescription
+                }
+                self.status = .scanning
                 return
             }
             if isNotifying {
+                self.isEncryptedLinkVerified = true
+                self.lastConnectionError = nil
                 let name = self.displayName(for: peripheral)
                 self.savePairedDevice(id: peripheral.identifier, name: name)
                 self.status = .connected(deviceName: name)
                 self.centralManager.stopScan()
                 self.refreshDiscoveredList()
+            } else {
+                self.isEncryptedLinkVerified = false
             }
         }
     }
@@ -388,11 +435,16 @@ extension BSyncBleManager: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard error == nil, let value = characteristic.value else { return }
-        // Ingest packet immediately; completed events are forwarded ephemerally with zero persistence.
+        guard error == nil, characteristic.isNotifying, let value = characteristic.value else { return }
+        // Ingest packet immediately; completed events are validated and forwarded ephemerally with zero persistence.
         guard let event = reassembler.ingest(value) else { return }
         Task { @MainActor [weak self] in
-            self?.onEventReceived?(event)
+            guard let self, self.isEncryptedLinkVerified else { return }
+            let expectedCode = UserDefaults.standard.string(forKey: Self.pairingCodeDefaultsKey) ?? ""
+            guard expectedCode.count == 6, event.token == expectedCode else {
+                return
+            }
+            self.onEventReceived?(event)
         }
     }
 
