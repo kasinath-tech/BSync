@@ -5,18 +5,17 @@ import SwiftUI
 @MainActor
 final class PopupOverlayManager {
     private static let autoDismissSeconds: TimeInterval = 5.0
-    private static let maxVisibleNotifications = 5
+    private static let maxNotificationPanelHeight: CGFloat = 160.0
     private static let showNotificationsKey = "showNotifications"
     private static let showCallsKey = "showCalls"
 
     private var callPanel: FloatingPanel?
     private var callViewState: DynamicCallViewState?
 
-    private var notificationDeckPanel: FloatingPanel?
-    private var notificationDeckHostingView: NSHostingView<NotificationDeckView>?
-    private let deckState = NotificationDeckState()
-    private var dismissWorkItems: [String: DispatchWorkItem] = [:]
-    private var collapseFrameWorkItem: DispatchWorkItem?
+    private var notificationPanel: FloatingPanel?
+    private var notificationHostingView: NSHostingView<NotificationPopupView>?
+    private var notificationState: NotificationPopupState?
+    private var notificationDismissWorkItem: DispatchWorkItem?
 
     private var showNotificationsEnabled: Bool {
         UserDefaults.standard.object(forKey: Self.showNotificationsKey) as? Bool ?? true
@@ -52,24 +51,13 @@ final class PopupOverlayManager {
     }
 
     func dismissAllNotifications() {
-        collapseFrameWorkItem?.cancel()
-        collapseFrameWorkItem = nil
+        notificationDismissWorkItem?.cancel()
+        notificationDismissWorkItem = nil
+        notificationState = nil
 
-        for workItem in dismissWorkItems.values {
-            workItem.cancel()
-        }
-        dismissWorkItems.removeAll()
-
-        deckState.items.removeAll()
-        deckState.cardHeights.removeAll()
-        deckState.appearingIds.removeAll()
-        deckState.dismissingIds.removeAll()
-        deckState.isHovered = false
-        deckState.hoveredCloseId = nil
-
-        if let panel = notificationDeckPanel {
-            notificationDeckPanel = nil
-            notificationDeckHostingView = nil
+        if let panel = notificationPanel {
+            notificationPanel = nil
+            notificationHostingView = nil
             panel.orderOut(nil)
             panel.contentView = nil
             panel.close()
@@ -137,168 +125,80 @@ final class PopupOverlayManager {
     }
 
     private func showNotificationPopup(_ event: BSyncEvent) {
-        ensureDeckPanelExists()
+        notificationDismissWorkItem?.cancel()
+        notificationDismissWorkItem = nil
 
-        var isUpdate = false
-        if let existingIndex = deckState.items.firstIndex(where: { $0.id == event.id }) {
-            isUpdate = true
-            dismissWorkItems[event.id]?.cancel()
-            deckState.items.remove(at: existingIndex)
-        }
-
-        while deckState.items.count >= Self.maxVisibleNotifications {
-            let oldest = deckState.items.removeLast()
-            dismissWorkItems[oldest.id]?.cancel()
-            dismissWorkItems.removeValue(forKey: oldest.id)
-            deckState.cardHeights.removeValue(forKey: oldest.id)
-            deckState.appearingIds.remove(oldest.id)
-            deckState.dismissingIds.remove(oldest.id)
-        }
-
-        deckState.dismissingIds.remove(event.id)
-
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-            deckState.items.insert(event, at: 0)
-            if isUpdate {
-                deckState.appearingIds.insert(event.id)
+        if let panel = notificationPanel,
+           let hostingView = notificationHostingView,
+           let state = notificationState {
+            // Immediately replace the currently visible notification in-place.
+            state.isVisible = true
+            withAnimation(.easeInOut(duration: 0.18)) {
+                hostingView.rootView = NotificationPopupView(
+                    event: event,
+                    state: state,
+                    onDismiss: { [weak self] in
+                        self?.dismissNotificationPopup()
+                    }
+                )
             }
-        }
-
-        if !isUpdate {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                    _ = self.deckState.appearingIds.insert(event.id)
-                }
-            }
-        }
-
-        updateDeckPanelFrame(animated: true)
-        notificationDeckPanel?.alphaValue = 1.0
-        notificationDeckPanel?.orderFrontRegardless()
-
-        if !deckState.isHovered {
-            scheduleAutoDismiss(for: event.id)
-        }
-    }
-
-    private func ensureDeckPanelExists() {
-        guard notificationDeckPanel == nil else { return }
-
-        let view = NotificationDeckView(
-            deckState: deckState,
-            onHoverChanged: { [weak self] hovering in
-                self?.handleDeckHoverChanged(hovering)
-            },
-            onDismiss: { [weak self] id in
-                self?.dismissNotification(id: id)
-            },
-            onGeometryUpdated: { [weak self] in
-                self?.updateDeckPanelFrame(animated: true)
-            }
-        )
-
-        let hostingView = NSHostingView(rootView: view)
-        let fittingSize = hostingView.fittingSize
-        let panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: fittingSize))
-        panel.contentView = hostingView
-
-        notificationDeckHostingView = hostingView
-        notificationDeckPanel = panel
-    }
-
-    private func handleDeckHoverChanged(_ hovering: Bool) {
-        guard deckState.isHovered != hovering else { return }
-        collapseFrameWorkItem?.cancel()
-        collapseFrameWorkItem = nil
-
-        if hovering {
-            // Pause all 5-second auto-dismiss timers while reading the expanded stack.
-            for workItem in dismissWorkItems.values {
-                workItem.cancel()
-            }
-            dismissWorkItems.removeAll()
-
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                deckState.isHovered = true
-            }
-            updateDeckPanelFrame(animated: false)
+            resizeNotificationPanel(panel: panel, hostingView: hostingView, animated: true)
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
         } else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                deckState.isHovered = false
-            }
-
-            // Resume 5-second auto-dismiss timers for all active cards in the stack.
-            for item in deckState.items {
-                scheduleAutoDismiss(for: item.id)
-            }
-
-            let shrinkItem = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, !self.deckState.isHovered else { return }
-                    self.updateDeckPanelFrame(animated: true)
+            let state = NotificationPopupState()
+            let view = NotificationPopupView(
+                event: event,
+                state: state,
+                onDismiss: { [weak self] in
+                    self?.dismissNotificationPopup()
                 }
-            }
-            collapseFrameWorkItem = shrinkItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: shrinkItem)
+            )
+            let hostingView = NSHostingView(rootView: view)
+            let panel = FloatingPanel(contentRect: .zero)
+            panel.contentView = hostingView
+
+            notificationState = state
+            notificationHostingView = hostingView
+            notificationPanel = panel
+
+            resizeNotificationPanel(panel: panel, hostingView: hostingView, animated: false)
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
         }
+
+        scheduleAutoDismiss()
     }
 
-    private func scheduleAutoDismiss(for id: String) {
-        guard !deckState.isHovered else { return }
-        dismissWorkItems[id]?.cancel()
-
+    private func scheduleAutoDismiss() {
+        notificationDismissWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.deckState.isHovered else { return }
-                self.dismissNotification(id: id)
+                self?.dismissNotificationPopup()
             }
         }
-        dismissWorkItems[id] = workItem
+        notificationDismissWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoDismissSeconds, execute: workItem)
     }
 
-    private func dismissNotification(id: String) {
-        guard deckState.items.contains(where: { $0.id == id }) else { return }
-        dismissWorkItems[id]?.cancel()
-        dismissWorkItems.removeValue(forKey: id)
+    private func dismissNotificationPopup() {
+        notificationDismissWorkItem?.cancel()
+        notificationDismissWorkItem = nil
 
-        withAnimation(.easeInOut(duration: 0.20)) {
-            _ = deckState.dismissingIds.insert(id)
-        }
+        guard let panel = notificationPanel else { return }
+        let state = notificationState
+        notificationPanel = nil
+        notificationHostingView = nil
+        notificationState = nil
 
-        let removalWork = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                    self.deckState.items.removeAll { $0.id == id }
-                }
-                self.deckState.cardHeights.removeValue(forKey: id)
-                self.deckState.appearingIds.remove(id)
-                self.deckState.dismissingIds.remove(id)
-
-                if self.deckState.items.isEmpty {
-                    self.closeDeckPanel()
-                } else {
-                    self.updateDeckPanelFrame(animated: true)
-                }
+        if let state {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                state.isVisible = false
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: removalWork)
-    }
-
-    private func closeDeckPanel() {
-        collapseFrameWorkItem?.cancel()
-        collapseFrameWorkItem = nil
-        deckState.isHovered = false
-        deckState.hoveredCloseId = nil
-
-        guard let panel = notificationDeckPanel else { return }
-        notificationDeckPanel = nil
-        notificationDeckHostingView = nil
 
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.16
+            context.duration = 0.18
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak panel] in
@@ -310,26 +210,26 @@ final class PopupOverlayManager {
         })
     }
 
-    private func updateDeckPanelFrame(animated: Bool) {
-        guard let panel = notificationDeckPanel,
-              let hostingView = notificationDeckHostingView,
-              let screen = activeScreen() else {
-            return
-        }
-
+    private func resizeNotificationPanel(
+        panel: FloatingPanel,
+        hostingView: NSHostingView<NotificationPopupView>,
+        animated: Bool
+    ) {
+        guard let screen = activeScreen() else { return }
         hostingView.layoutSubtreeIfNeeded()
-        let size = hostingView.fittingSize
+        let fittingSize = hostingView.fittingSize
+        let clampedHeight = min(fittingSize.height, Self.maxNotificationPanelHeight)
         let visibleFrame = screen.visibleFrame
         let targetFrame = NSRect(
-            x: visibleFrame.maxX - size.width - 8.0,
-            y: visibleFrame.maxY - size.height - 8.0,
-            width: size.width,
-            height: size.height
+            x: visibleFrame.maxX - fittingSize.width - 8.0,
+            y: visibleFrame.maxY - clampedHeight - 8.0,
+            width: fittingSize.width,
+            height: clampedHeight
         )
 
         if animated && panel.isVisible {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.24
+                context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().setFrame(targetFrame, display: true)
             }
