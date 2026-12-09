@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BSync</string>
+    <string name="service_notification_channel_name">BSync Background Service</string>
+    <string name="service_notification_title">BSync Active</string>
+    <string name="service_notification_text">Mirroring notifications and calls over BLE</string>
+</resources>
