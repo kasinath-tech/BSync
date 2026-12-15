@@ -10,14 +10,18 @@ final class BSyncBleManager: NSObject, ObservableObject {
     @Published private(set) var pairedDeviceId: UUID?
     @Published private(set) var pairedDeviceName: String?
     @Published private(set) var lastConnectionError: String?
+    @Published private(set) var phoneBatteryLevel: Int?
+    @Published private(set) var isPhoneCharging: Bool = false
+    @Published private(set) var isRingingFeedback: Bool = false
 
     var onEventReceived: ((BSyncEvent) -> Void)?
 
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
 
-    private let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
-    private let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
+    private nonisolated let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
+    private nonisolated let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
+    private nonisolated let commandCharUUID = CBUUID(string: BSyncProtocol.commandCharacteristicUUIDString)
     private let reassembler = BlePacketReassembler()
 
     private var centralManager: CBCentralManager!
@@ -25,9 +29,11 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var rssiById: [UUID: Int] = [:]
     private var advertisedNamesById: [UUID: String] = [:]
     private var activePeripheral: CBPeripheral?
+    private var commandCharacteristic: CBCharacteristic?
     private var isEncryptedLinkVerified = false
     private var notifyRetryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var ringingFeedbackTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
 
     override init() {
@@ -59,6 +65,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     deinit {
         notifyRetryTask?.cancel()
         reconnectTask?.cancel()
+        ringingFeedbackTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -84,30 +91,60 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     func disconnectActive() {
-        notifyRetryTask?.cancel()
-        isEncryptedLinkVerified = false
-        guard let active = activePeripheral else { return }
-        centralManager.cancelPeripheralConnection(active)
-        activePeripheral = nil
-        reassembler.reset()
+        let active = activePeripheral
+        resetConnectionState()
+        if let active {
+            centralManager.cancelPeripheralConnection(active)
+        }
         attemptScanAndReconnect()
     }
 
     func forgetPairedDevice() {
         lastConnectionError = nil
-        notifyRetryTask?.cancel()
-        isEncryptedLinkVerified = false
-        if let active = activePeripheral {
+        let active = activePeripheral
+        resetConnectionState()
+        if let active {
             centralManager.cancelPeripheralConnection(active)
-            activePeripheral = nil
         }
         pairedDeviceId = nil
         pairedDeviceName = nil
         UserDefaults.standard.removeObject(forKey: Self.pairedUUIDDefaultsKey)
         UserDefaults.standard.removeObject(forKey: Self.pairedNameDefaultsKey)
-        reassembler.reset()
         refreshDiscoveredList()
         attemptScanAndReconnect()
+    }
+
+    func ringPhone() {
+        guard isEncryptedLinkVerified,
+              let peripheral = activePeripheral,
+              peripheral.state == .connected else {
+            return
+        }
+        ringingFeedbackTask?.cancel()
+        isRingingFeedback = true
+        ringingFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled {
+                self?.isRingingFeedback = false
+            }
+        }
+        guard let commandCharacteristic else { return }
+        let payload = Data("{\"command\":\"ring\"}".utf8)
+        peripheral.writeValue(payload, for: commandCharacteristic, type: .withResponse)
+    }
+
+    private func resetConnectionState(clearPeripheral: Bool = true) {
+        notifyRetryTask?.cancel()
+        ringingFeedbackTask?.cancel()
+        isEncryptedLinkVerified = false
+        phoneBatteryLevel = nil
+        isPhoneCharging = false
+        isRingingFeedback = false
+        reassembler.reset()
+        if clearPeripheral {
+            activePeripheral = nil
+            commandCharacteristic = nil
+        }
     }
 
     func refreshScan() {
@@ -185,7 +222,8 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     private func connectPeripheral(_ peripheral: CBPeripheral, displayName: String) {
-        isEncryptedLinkVerified = false
+        resetConnectionState(clearPeripheral: false)
+        commandCharacteristic = nil
         activePeripheral = peripheral
         peripheral.delegate = self
         status = .connecting(deviceName: displayName)
@@ -233,29 +271,20 @@ extension BSyncBleManager: CBCentralManagerDelegate {
                 self.attemptScanAndReconnect()
             case .poweredOff:
                 central.stopScan()
-                self.notifyRetryTask?.cancel()
-                self.isEncryptedLinkVerified = false
-                self.activePeripheral = nil
+                self.resetConnectionState()
                 self.peripheralsById.removeAll()
                 self.advertisedNamesById.removeAll()
                 self.rssiById.removeAll()
                 self.discoveredDevices.removeAll()
-                self.reassembler.reset()
                 self.status = .bluetoothOff
             case .unauthorized:
-                self.isEncryptedLinkVerified = false
-                self.activePeripheral = nil
-                self.reassembler.reset()
+                self.resetConnectionState()
                 self.status = .unauthorized
             case .unsupported:
-                self.isEncryptedLinkVerified = false
-                self.activePeripheral = nil
-                self.reassembler.reset()
+                self.resetConnectionState()
                 self.status = .unsupported
             case .resetting, .unknown:
-                self.isEncryptedLinkVerified = false
-                self.activePeripheral = nil
-                self.reassembler.reset()
+                self.resetConnectionState()
                 self.status = .scanning
             @unknown default:
                 self.status = .scanning
@@ -312,10 +341,7 @@ extension BSyncBleManager: CBCentralManagerDelegate {
         let message = error?.localizedDescription
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.notifyRetryTask?.cancel()
-            self.isEncryptedLinkVerified = false
-            self.activePeripheral = nil
-            self.reassembler.reset()
+            self.resetConnectionState()
             self.lastConnectionError = message
             self.status = .scanning
             self.attemptScanAndReconnect()
@@ -329,10 +355,7 @@ extension BSyncBleManager: CBCentralManagerDelegate {
     ) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.notifyRetryTask?.cancel()
-            self.isEncryptedLinkVerified = false
-            self.activePeripheral = nil
-            self.reassembler.reset()
+            self.resetConnectionState()
             self.status = .scanning
             self.attemptScanAndReconnect()
         }
@@ -353,7 +376,7 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 self.lastConnectionError = "BSync GATT service not found on peripheral."
                 return
             }
-            peripheral.discoverCharacteristics([self.eventCharUUID], for: service)
+            peripheral.discoverCharacteristics([self.eventCharUUID, self.commandCharUUID], for: service)
         }
     }
 
@@ -374,7 +397,10 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 self.lastConnectionError = "BSync event characteristic not found."
                 return
             }
+            self.commandCharacteristic = chars?.first(where: { $0.uuid == self.commandCharUUID })
             self.isEncryptedLinkVerified = false
+            self.phoneBatteryLevel = nil
+            self.isPhoneCharging = false
             // Read characteristic first so CoreBluetooth negotiates OS-level encrypted bonding smoothly.
             peripheral.readValue(for: characteristic)
             peripheral.setNotifyValue(true, for: characteristic)
@@ -391,7 +417,7 @@ extension BSyncBleManager: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let nsError {
-                self.isEncryptedLinkVerified = false
+                self.resetConnectionState(clearPeripheral: false)
                 if self.scheduleAuthRetryIfNeeded(
                     peripheral: peripheral,
                     characteristic: characteristic,
@@ -418,7 +444,7 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 self.centralManager.stopScan()
                 self.refreshDiscoveredList()
             } else {
-                self.isEncryptedLinkVerified = false
+                self.resetConnectionState(clearPeripheral: false)
             }
         }
     }
@@ -439,12 +465,31 @@ extension BSyncBleManager: CBPeripheralDelegate {
             }
             return
         }
-        guard characteristic.isNotifying, let value = characteristic.value else { return }
-        // Ingest packet immediately; completed events are forwarded ephemerally with zero persistence.
-        guard let event = reassembler.ingest(value) else { return }
+        guard characteristic.uuid == eventCharUUID,
+              characteristic.isNotifying,
+              let value = characteristic.value else { return }
+        // Ingest packet immediately; completed messages are forwarded ephemerally with zero persistence.
+        guard let message = reassembler.ingestMessage(value) else { return }
         Task { @MainActor [weak self] in
             guard let self, self.isEncryptedLinkVerified else { return }
-            self.onEventReceived?(event)
+            switch message {
+            case .event(let event):
+                self.onEventReceived?(event)
+            case .battery(let battery):
+                self.phoneBatteryLevel = min(max(battery.level, 0), 100)
+                self.isPhoneCharging = battery.charging
+            }
+        }
+    }
+
+    nonisolated func peripheral(
+        _ peripheral: CBPeripheral,
+        didWriteValueFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        guard let errMessage = error?.localizedDescription else { return }
+        Task { @MainActor [weak self] in
+            self?.lastConnectionError = errMessage
         }
     }
 
@@ -481,6 +526,8 @@ extension BSyncBleManager: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if invalidatedIds.contains(self.serviceUUID.uuidString) {
+                self.resetConnectionState(clearPeripheral: false)
+                self.commandCharacteristic = nil
                 peripheral.discoverServices([self.serviceUUID])
             }
         }

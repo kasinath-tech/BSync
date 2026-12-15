@@ -17,6 +17,7 @@ data class MainUiState(
     val syncEnabled: Boolean = true,
     val bleStatus: BleStatusSnapshot = BleStatusSnapshot(BleServerStatus.STOPPED),
     val bluetoothEnabled: Boolean = true,
+    val isRinging: Boolean = false,
     val permissions: PermissionChecklistState = PermissionChecklistState()
 ) {
     val statusBadgeText: String
@@ -43,6 +44,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         bleStatus = snapshot,
                         bluetoothEnabled = BSyncForegroundService.isBluetoothEnabled(getApplication())
                     )
+                }
+            }
+        }
+        viewModelScope.launch {
+            BSyncForegroundService.isRinging.collect { ringing ->
+                _uiState.update { current ->
+                    current.copy(isRinging = ringing)
                 }
             }
         }
@@ -79,5 +87,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             BSyncForegroundService.stop(context)
         }
         refreshAll()
+    }
+
+    fun stopRinging() {
+        BSyncForegroundService.stopRinging(getApplication())
     }
 }

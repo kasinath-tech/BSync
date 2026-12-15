@@ -30,3 +30,20 @@ public struct BSyncEvent: Codable, Sendable, Equatable, Identifiable {
         self.timestamp = timestamp
     }
 }
+
+public struct BSyncBatteryStatus: Codable, Sendable, Equatable {
+    public let type: String
+    public let level: Int
+    public let charging: Bool
+
+    public init(type: String = "battery", level: Int, charging: Bool) {
+        self.type = type
+        self.level = level
+        self.charging = charging
+    }
+}
+
+public enum BSyncMessage: Sendable, Equatable {
+    case event(BSyncEvent)
+    case battery(BSyncBatteryStatus)
+}

@@ -32,8 +32,11 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -118,6 +121,10 @@ private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
                 (uiState.bleStatus.status == BleServerStatus.CONNECTED ||
                     uiState.bleStatus.status == BleServerStatus.ADVERTISING)
         )
+
+        if (uiState.isRinging) {
+            StopRingingCard(onStopRinging = { viewModel.stopRinging() })
+        }
 
         MasterToggleCard(
             enabled = uiState.syncEnabled,
@@ -242,6 +249,76 @@ private fun HeaderSection(badgeText: String, isActive: Boolean) {
                     color = if (isActive) BSyncColors.PrimaryText else BSyncColors.SecondaryText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StopRingingCard(onStopRinging: () -> Unit) {
+    Surface(
+        color = BSyncColors.Surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, BSyncColors.PrimaryText),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BSyncColors.PrimaryText),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = BSyncColors.Background,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Ringing Phone",
+                        color = BSyncColors.PrimaryText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Triggered by your Mac",
+                        color = BSyncColors.SecondaryText,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Button(
+                onClick = onStopRinging,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BSyncColors.PrimaryText,
+                    contentColor = BSyncColors.Background
+                )
+            ) {
+                Text(
+                    text = "Stop Ringing",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }

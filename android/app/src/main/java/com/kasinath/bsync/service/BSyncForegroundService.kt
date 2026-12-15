@@ -6,13 +6,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.kasinath.bsync.R
@@ -20,6 +30,7 @@ import com.kasinath.bsync.ble.BSyncBleGattServer
 import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ble.BleStatusSnapshot
 import com.kasinath.bsync.data.BSyncPreferences
+import com.kasinath.bsync.protocol.BSyncBatteryPayload
 import com.kasinath.bsync.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class BSyncForegroundService : Service() {
 
@@ -36,9 +48,14 @@ class BSyncForegroundService : Service() {
         private const val CHANNEL_ID = "bsync_active_channel"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_REFRESH = "com.kasinath.bsync.ACTION_REFRESH"
+        private const val ACTION_STOP_RINGING = "com.kasinath.bsync.ACTION_STOP_RINGING"
+        private const val RING_DURATION_MS = 10_000L
 
         private val _bleStatus = MutableStateFlow(BleStatusSnapshot(BleServerStatus.STOPPED))
         val bleStatus: StateFlow<BleStatusSnapshot> = _bleStatus.asStateFlow()
+
+        private val _isRinging = MutableStateFlow(false)
+        val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
 
         @Volatile
         private var activeInstance: BSyncForegroundService? = null
@@ -73,9 +90,19 @@ class BSyncForegroundService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, BSyncForegroundService::class.java))
             val btEnabled = isBluetoothEnabled(context)
+            _isRinging.value = false
             _bleStatus.value = BleStatusSnapshot(
                 if (btEnabled) BleServerStatus.STOPPED else BleServerStatus.BLUETOOTH_OFF
             )
+        }
+
+        fun stopRinging(context: Context) {
+            val instance = activeInstance
+            if (instance != null) {
+                instance.stopRinging()
+            } else {
+                _isRinging.value = false
+            }
         }
 
         fun hasRequiredBluetoothPermissions(context: Context): Boolean {
@@ -107,8 +134,27 @@ class BSyncForegroundService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var bleGattServer: BSyncBleGattServer
     private lateinit var callStateMonitor: CallStateMonitor
+
+    @Volatile
+    private var currentBatteryLevel: Int? = null
+
+    @Volatile
+    private var currentIsCharging: Boolean = false
+    private var batteryReceiverRegistered = false
+
+    private var ringMediaPlayer: MediaPlayer? = null
+    private var activeRingtone: Ringtone? = null
+    private val autoStopRingRunnable = Runnable { stopRinging() }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+            handleBatteryIntent(intent)
+        }
+    }
 
     private val eventListener = BSyncEventBus.Listener { payload ->
         bleGattServer.enqueuePayload(payload)
@@ -120,9 +166,17 @@ class BSyncForegroundService : Service() {
         createNotificationChannel()
         startForegroundCompat()
 
-        bleGattServer = BSyncBleGattServer(applicationContext)
+        bleGattServer = BSyncBleGattServer(applicationContext).apply {
+            onDeviceSubscribed = { device ->
+                sendBatteryStatusToDevice(device)
+            }
+            onRingCommandReceived = {
+                startRinging()
+            }
+        }
         callStateMonitor = CallStateMonitor(applicationContext)
 
+        registerBatteryReceiver()
         BSyncEventBus.register(eventListener)
 
         serviceScope.launch {
@@ -133,6 +187,15 @@ class BSyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_RINGING) {
+            stopRinging()
+            if (!BSyncPreferences.isSyncEnabled(this)) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+
         if (!BSyncPreferences.isSyncEnabled(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -148,6 +211,8 @@ class BSyncForegroundService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        stopRinging()
+        unregisterBatteryReceiver()
         BSyncEventBus.unregister(eventListener)
         callStateMonitor.stop()
         bleGattServer.stop()
@@ -160,8 +225,163 @@ class BSyncForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun registerBatteryReceiver() {
+        if (batteryReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val stickyIntent = ContextCompat.registerReceiver(
+            this,
+            batteryReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        batteryReceiverRegistered = true
+        if (stickyIntent != null) {
+            handleBatteryIntent(stickyIntent)
+        }
+    }
+
+    private fun unregisterBatteryReceiver() {
+        if (!batteryReceiverRegistered) return
+        runCatching { unregisterReceiver(batteryReceiver) }
+        batteryReceiverRegistered = false
+    }
+
+    private fun handleBatteryIntent(intent: Intent) {
+        val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (rawLevel < 0 || scale <= 0) return
+
+        val percentage = ((rawLevel * 100f) / scale).roundToInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+
+        val changed = currentBatteryLevel != percentage || currentIsCharging != charging
+        currentBatteryLevel = percentage
+        currentIsCharging = charging
+
+        if (changed) {
+            bleGattServer.enqueueBatteryStatus(BSyncBatteryPayload(percentage, charging))
+        }
+    }
+
+    private fun sendBatteryStatusToDevice(device: BluetoothDevice) {
+        if (currentBatteryLevel == null) {
+            val sticky = ContextCompat.registerReceiver(
+                this,
+                null,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            if (sticky != null) {
+                handleBatteryIntent(sticky)
+            }
+        }
+        val level = currentBatteryLevel ?: return
+        bleGattServer.enqueueBatteryStatus(
+            BSyncBatteryPayload(level, currentIsCharging),
+            targetDevice = device
+        )
+    }
+
+    private fun startRinging() {
+        mainHandler.post {
+            mainHandler.removeCallbacks(autoStopRingRunnable)
+            mainHandler.postDelayed(autoStopRingRunnable, RING_DURATION_MS)
+
+            if (_isRinging.value && (ringMediaPlayer != null || activeRingtone != null)) {
+                return@post
+            }
+
+            stopAlarmPlayersOnly()
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+            val alarmAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            var started = false
+            if (alarmUri != null) {
+                started = runCatching {
+                    val player = MediaPlayer().apply {
+                        setAudioAttributes(alarmAttributes)
+                        setDataSource(applicationContext, alarmUri)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                    ringMediaPlayer = player
+                    true
+                }.getOrDefault(false)
+
+                if (!started) {
+                    runCatching {
+                        val ringtone = RingtoneManager.getRingtone(applicationContext, alarmUri)?.apply {
+                            audioAttributes = alarmAttributes
+                            isLooping = true
+                            play()
+                        }
+                        if (ringtone != null) {
+                            activeRingtone = ringtone
+                            started = true
+                        }
+                    }
+                }
+            }
+
+            if (started) {
+                _isRinging.value = true
+                updateNotification()
+            } else {
+                mainHandler.removeCallbacks(autoStopRingRunnable)
+            }
+        }
+    }
+
+    private fun stopRinging() {
+        val stopWork = {
+            mainHandler.removeCallbacks(autoStopRingRunnable)
+            stopAlarmPlayersOnly()
+            if (_isRinging.value) {
+                _isRinging.value = false
+                updateNotification()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopWork()
+        } else {
+            mainHandler.post(stopWork)
+        }
+    }
+
+    private fun stopAlarmPlayersOnly() {
+        ringMediaPlayer?.let { player ->
+            runCatching {
+                if (player.isPlaying) {
+                    player.stop()
+                }
+            }
+            runCatching { player.release() }
+        }
+        ringMediaPlayer = null
+
+        activeRingtone?.let { ringtone ->
+            runCatching { ringtone.stop() }
+        }
+        activeRingtone = null
+    }
+
+    private fun updateNotification() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(isRinging = _isRinging.value))
+    }
+
     private fun startForegroundCompat() {
-        val notification = buildNotification()
+        val notification = buildNotification(isRinging = _isRinging.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -173,7 +393,7 @@ class BSyncForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(isRinging: Boolean = false): Notification {
         val launchIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -182,16 +402,42 @@ class BSyncForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bsync_notification)
-            .setContentTitle(getString(R.string.service_notification_title))
-            .setContentText(getString(R.string.service_notification_text))
+            .setContentTitle(
+                getString(
+                    if (isRinging) R.string.ringing_notification_title else R.string.service_notification_title
+                )
+            )
+            .setContentText(
+                getString(
+                    if (isRinging) R.string.ringing_notification_text else R.string.service_notification_text
+                )
+            )
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (isRinging) {
+            val stopIntent = Intent(this, BSyncForegroundService::class.java).apply {
+                action = ACTION_STOP_RINGING
+            }
+            val stopPendingIntent = PendingIntent.getService(
+                this,
+                1,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                android.R.drawable.ic_lock_silent_mode,
+                getString(R.string.action_stop_ringing),
+                stopPendingIntent
+            )
+        }
+
+        return builder.build()
     }
 
     private fun createNotificationChannel() {

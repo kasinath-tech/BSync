@@ -74,8 +74,53 @@ struct BlePacketReassemblerTests {
         }
     }
 
+    @Test("Single-chunk and multi-chunk battery status decoding")
+    func batteryStatusDecoding() throws {
+        let reassembler = BlePacketReassembler()
+        let batteryJson = Data("{\"type\":\"battery\",\"level\":76,\"charging\":true}".utf8)
+
+        let singleChunkPackets = makePackets(forJsonData: batteryJson, messageId: 11, maxBodyBytes: 500)
+        #expect(singleChunkPackets.count == 1)
+        #expect(
+            reassembler.ingestMessage(singleChunkPackets[0]) ==
+            .battery(BSyncBatteryStatus(level: 76, charging: true))
+        )
+
+        let multiChunkPackets = makePackets(forJsonData: batteryJson, messageId: 12, maxBodyBytes: 14)
+        #expect(multiChunkPackets.count > 1)
+        for (index, chunk) in multiChunkPackets.enumerated() {
+            let decoded = reassembler.ingestMessage(chunk)
+            if index < multiChunkPackets.count - 1 {
+                #expect(decoded == nil)
+            } else {
+                #expect(decoded == .battery(BSyncBatteryStatus(level: 76, charging: true)))
+            }
+        }
+    }
+
+    @Test("Event message decoding via ingestMessage")
+    func eventMessageViaIngestMessage() throws {
+        let reassembler = BlePacketReassembler()
+        let event = BSyncEvent(
+            id: "notif-msg",
+            type: .notification,
+            appName: "Messages",
+            title: "Alice",
+            body: "Hello",
+            timestamp: 1_765_288_410_000
+        )
+
+        let packets = try makePackets(for: event, messageId: 13, maxBodyBytes: 500)
+        #expect(packets.count == 1)
+        #expect(reassembler.ingestMessage(packets[0]) == .event(event))
+    }
+
     private func makePackets(for event: BSyncEvent, messageId: UInt8, maxBodyBytes: Int) throws -> [Data] {
         let json = try JSONEncoder().encode(event)
+        return makePackets(forJsonData: json, messageId: messageId, maxBodyBytes: maxBodyBytes)
+    }
+
+    private func makePackets(forJsonData json: Data, messageId: UInt8, maxBodyBytes: Int) -> [Data] {
         var slices: [Data] = []
         var offset = 0
         while offset < json.count {

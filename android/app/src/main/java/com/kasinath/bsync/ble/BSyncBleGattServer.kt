@@ -27,6 +27,8 @@ import android.os.Looper
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.kasinath.bsync.data.BSyncPreferences
+import com.kasinath.bsync.protocol.BSyncBatteryPayload
+import com.kasinath.bsync.protocol.BSyncCommandParser
 import com.kasinath.bsync.protocol.BSyncPayload
 import com.kasinath.bsync.protocol.BSyncProtocol
 import com.kasinath.bsync.protocol.BlePacketChunker
@@ -71,6 +73,9 @@ class BSyncBleGattServer(private val context: Context) {
 
     private val _status = MutableStateFlow(BleStatusSnapshot(BleServerStatus.STOPPED))
     val status: StateFlow<BleStatusSnapshot> = _status.asStateFlow()
+
+    var onDeviceSubscribed: ((BluetoothDevice) -> Unit)? = null
+    var onRingCommandReceived: (() -> Unit)? = null
 
     private val chunkTimeoutRunnable = Runnable {
         inFlightChunk = null
@@ -218,11 +223,13 @@ class BSyncBleGattServer(private val context: Context) {
                 return
             }
 
+            var justSubscribed = false
             when {
                 value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) -> {
                     subscribedDevices[device.address] = device
                     deviceMtus.putIfAbsent(device.address, BSyncProtocol.DEFAULT_MTU)
                     updateStatusSnapshot()
+                    justSubscribed = true
                 }
                 value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) -> {
                     subscribedDevices.remove(device.address)
@@ -233,6 +240,65 @@ class BSyncBleGattServer(private val context: Context) {
 
             if (responseNeeded) {
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            }
+            if (justSubscribed) {
+                mainHandler.postDelayed({
+                    if (subscribedDevices.containsKey(device.address)) {
+                        onDeviceSubscribed?.invoke(device)
+                    }
+                }, 150L)
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray
+        ) {
+            if (!hasConnectPermission()) return
+            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                ensureOsBonding(device)
+                if (responseNeeded) {
+                    gattServer?.sendResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION,
+                        0,
+                        null
+                    )
+                }
+                return
+            }
+            if (characteristic.uuid != BSyncProtocol.COMMAND_CHARACTERISTIC_UUID) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                }
+                return
+            }
+            if (preparedWrite || offset != 0) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, 0, null)
+                }
+                return
+            }
+
+            val command = BSyncCommandParser.parseCommand(value)
+            if (command == BSyncCommandParser.COMMAND_RING) {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                }
+                mainHandler.post {
+                    onRingCommandReceived?.invoke()
+                }
+            } else {
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                }
             }
         }
 
@@ -298,9 +364,23 @@ class BSyncBleGattServer(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun enqueuePayload(payload: BSyncPayload) {
+        enqueueJsonBytes(payload.toJsonBytes())
+    }
+
+    @SuppressLint("MissingPermission")
+    fun enqueueBatteryStatus(payload: BSyncBatteryPayload, targetDevice: BluetoothDevice? = null) {
+        enqueueJsonBytes(payload.toJsonBytes(), targetDevice)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun enqueueJsonBytes(jsonBytes: ByteArray, targetDevice: BluetoothDevice? = null) {
         if (!isStarted || subscribedDevices.isEmpty() || !hasConnectPermission()) return
-        val jsonBytes = payload.toJsonBytes()
-        for ((address, device) in subscribedDevices) {
+        val targets = if (targetDevice != null) {
+            subscribedDevices[targetDevice.address]?.let { mapOf(targetDevice.address to it) } ?: emptyMap()
+        } else {
+            subscribedDevices
+        }
+        for ((address, device) in targets) {
             if (device.bondState != BluetoothDevice.BOND_BONDED) continue
             val mtu = deviceMtus[address] ?: BSyncProtocol.DEFAULT_MTU
             val chunks = chunker.chunk(jsonBytes, mtu)
@@ -347,11 +427,18 @@ class BSyncBleGattServer(private val context: Context) {
             )
             characteristic.addDescriptor(cccd)
 
+            val commandCharacteristic = BluetoothGattCharacteristic(
+                BSyncProtocol.COMMAND_CHARACTERISTIC_UUID,
+                BluetoothGattCharacteristic.PROPERTY_WRITE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM
+            )
+
             val service = BluetoothGattService(
                 BSyncProtocol.SERVICE_UUID,
                 BluetoothGattService.SERVICE_TYPE_PRIMARY
             )
             service.addCharacteristic(characteristic)
+            service.addCharacteristic(commandCharacteristic)
             server.addService(service)
 
             gattServer = server

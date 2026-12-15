@@ -59,33 +59,73 @@ struct StatusPairingView: View {
 
             Spacer()
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(bleManager.status.isConnected ? Color.white : mutedGray)
-                    .frame(width: 7, height: 7)
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(bleManager.status.isConnected ? Color.white : mutedGray)
+                        .frame(width: 7, height: 7)
 
-                Text(bleManager.status.label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(bleManager.status.isConnected ? .white : mutedGray)
-                    .lineLimit(1)
+                    Text(bleManager.status.label)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(bleManager.status.isConnected ? .white : mutedGray)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(subtleSurface)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(cardBorder, lineWidth: 1)
+                )
+
+                if bleManager.status.isConnected, let batteryLevel = bleManager.phoneBatteryLevel {
+                    HStack(spacing: 5) {
+                        Image(systemName: batterySymbolName(level: batteryLevel, isCharging: bleManager.isPhoneCharging))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.white)
+
+                        Text("\(batteryLevel)%")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(.white)
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(subtleSurface)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(cardBorder, lineWidth: 1)
+                    )
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(subtleSurface)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(cardBorder, lineWidth: 1)
-            )
         }
     }
 
     private var pairedDeviceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("PAIRED DEVICE")
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.8)
-                .foregroundColor(mutedGray)
+            HStack {
+                Text("PAIRED DEVICE")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundColor(mutedGray)
+
+                Spacer()
+
+                Button {
+                    bleManager.ringPhone()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: bleManager.isRingingFeedback ? "speaker.wave.2.fill" : "bell.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(bleManager.isRingingFeedback ? "Ringing..." : "Ring Phone")
+                    }
+                }
+                .buttonStyle(MonochromeButtonStyle(prominent: false))
+                .disabled(!bleManager.status.isConnected)
+                .opacity(bleManager.status.isConnected ? 1.0 : 0.4)
+            }
 
             if let pairedId = bleManager.pairedDeviceId {
                 HStack(spacing: 12) {
@@ -351,6 +391,24 @@ struct StatusPairingView: View {
                 onQuit()
             }
             .buttonStyle(MonochromeButtonStyle(prominent: false))
+        }
+    }
+
+    private func batterySymbolName(level: Int, isCharging: Bool) -> String {
+        if isCharging {
+            return "battery.100.bolt"
+        }
+        switch level {
+        case ...12:
+            return "battery.0"
+        case 13...37:
+            return "battery.25"
+        case 38...62:
+            return "battery.50"
+        case 63...87:
+            return "battery.75"
+        default:
+            return "battery.100"
         }
     }
 }

@@ -10,6 +10,10 @@ public final class BlePacketReassembler: @unchecked Sendable {
         var chunks: [Int: Data]
     }
 
+    private struct MessageTypeEnvelope: Decodable {
+        let type: String
+    }
+
     private let lock = NSLock()
     private let decoder = JSONDecoder()
     private var buffers: [UInt8: MessageBuffer] = [:]
@@ -17,8 +21,34 @@ public final class BlePacketReassembler: @unchecked Sendable {
     public init() {}
 
     /// Ingests a raw BLE characteristic notification packet.
-    /// Returns a decoded `BSyncEvent` when all chunks for a message arrive, or `nil` otherwise.
+    /// Returns a decoded `BSyncEvent` when all chunks for an event message arrive, or `nil` otherwise.
     public func ingest(_ data: Data, now: Date = Date()) -> BSyncEvent? {
+        guard let completePayload = ingestPayload(data, now: now) else { return nil }
+        return try? decoder.decode(BSyncEvent.self, from: completePayload)
+    }
+
+    /// Ingests a raw BLE characteristic notification packet and decodes either an event or battery status message.
+    public func ingestMessage(_ data: Data, now: Date = Date()) -> BSyncMessage? {
+        guard let completePayload = ingestPayload(data, now: now) else { return nil }
+        if let envelope = try? decoder.decode(MessageTypeEnvelope.self, from: completePayload),
+           envelope.type == "battery",
+           let battery = try? decoder.decode(BSyncBatteryStatus.self, from: completePayload) {
+            return .battery(
+                BSyncBatteryStatus(
+                    type: battery.type,
+                    level: min(max(battery.level, 0), 100),
+                    charging: battery.charging
+                )
+            )
+        }
+        if let event = try? decoder.decode(BSyncEvent.self, from: completePayload) {
+            return .event(event)
+        }
+        return nil
+    }
+
+    /// Ingests a raw BLE characteristic notification packet and returns the reassembled JSON payload when complete.
+    public func ingestPayload(_ data: Data, now: Date = Date()) -> Data? {
         guard data.count > BSyncProtocol.headerSize else { return nil }
 
         let version = data[data.startIndex]
@@ -34,7 +64,7 @@ public final class BlePacketReassembler: @unchecked Sendable {
 
         let payload = data.subdata(in: (data.startIndex + BSyncProtocol.headerSize)..<data.endIndex)
 
-        let assembledData: Data? = lock.withLock {
+        return lock.withLock {
             purgeStaleBuffersLocked(now: now)
 
             if totalChunks == 1 && chunkIndex == 0 {
@@ -70,9 +100,6 @@ public final class BlePacketReassembler: @unchecked Sendable {
             buffers.removeValue(forKey: messageId)
             return combined
         }
-
-        guard let completePayload = assembledData else { return nil }
-        return try? decoder.decode(BSyncEvent.self, from: completePayload)
     }
 
     /// Drops all incomplete in-flight chunk buffers.
