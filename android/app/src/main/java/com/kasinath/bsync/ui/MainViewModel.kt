@@ -1,6 +1,12 @@
 package com.kasinath.bsync.ui
 
 import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kasinath.bsync.ble.BleServerStatus
@@ -20,9 +26,12 @@ data class MainUiState(
     val isRinging: Boolean = false,
     val permissions: PermissionChecklistState = PermissionChecklistState()
 ) {
+    val isBluetoothOff: Boolean
+        get() = !bluetoothEnabled || bleStatus.status == BleServerStatus.BLUETOOTH_OFF
+
     val statusBadgeText: String
         get() = when {
-            !bluetoothEnabled || bleStatus.status == BleServerStatus.BLUETOOTH_OFF -> "Bluetooth Off"
+            isBluetoothOff -> "Bluetooth Off — Paused"
             !syncEnabled -> "Sync Paused"
             bleStatus.status == BleServerStatus.CONNECTED -> "Connected to Mac"
             bleStatus.status == BleServerStatus.ADVERTISING -> "Advertising over BLE"
@@ -36,13 +45,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            when (state) {
+                BluetoothAdapter.STATE_ON -> {
+                    _uiState.update { it.copy(bluetoothEnabled = true) }
+                    refreshAll()
+                }
+                BluetoothAdapter.STATE_TURNING_OFF,
+                BluetoothAdapter.STATE_OFF -> {
+                    _uiState.update {
+                        it.copy(
+                            bluetoothEnabled = false,
+                            bleStatus = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     init {
+        ContextCompat.registerReceiver(
+            getApplication(),
+            bluetoothStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         viewModelScope.launch {
             BSyncForegroundService.bleStatus.collect { snapshot ->
                 _uiState.update { current ->
+                    val btEnabled = BSyncForegroundService.isBluetoothAvailable(getApplication())
                     current.copy(
                         bleStatus = snapshot,
-                        bluetoothEnabled = BSyncForegroundService.isBluetoothEnabled(getApplication())
+                        bluetoothEnabled = btEnabled
                     )
                 }
             }
@@ -61,7 +99,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         val syncEnabled = BSyncPreferences.isSyncEnabled(context)
         val perms = PermissionHelper.inspectPermissions(context)
-        val btEnabled = BSyncForegroundService.isBluetoothEnabled(context)
+        val btEnabled = BSyncForegroundService.isBluetoothAvailable(context)
 
         _uiState.update {
             it.copy(
@@ -91,5 +129,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopRinging() {
         BSyncForegroundService.stopRinging(getApplication())
+    }
+
+    override fun onCleared() {
+        runCatching {
+            getApplication<Application>().unregisterReceiver(bluetoothStateReceiver)
+        }
+        super.onCleared()
     }
 }

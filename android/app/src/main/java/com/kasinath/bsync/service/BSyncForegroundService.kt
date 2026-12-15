@@ -79,12 +79,17 @@ class BSyncForegroundService : Service() {
             val instance = activeInstance
             if (isOn) {
                 if (BSyncPreferences.isSyncEnabled(context)) {
-                    instance?.bleGattServer?.resumeForBluetoothOn() ?: startIfPermitted(context)
+                    instance?.resumeForBluetoothOn() ?: startIfPermitted(context)
                 }
             } else {
-                instance?.bleGattServer?.pauseForBluetoothOff()
+                instance?.suspendForBluetoothOff()
                 _bleStatus.value = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
             }
+        }
+
+        fun isBluetoothAvailable(context: Context): Boolean {
+            if (activeInstance?.isBluetoothSuspended == true) return false
+            return isBluetoothEnabled(context)
         }
 
         fun stop(context: Context) {
@@ -143,6 +148,9 @@ class BSyncForegroundService : Service() {
 
     @Volatile
     private var currentIsCharging: Boolean = false
+
+    @Volatile
+    private var isBluetoothSuspended: Boolean = false
     private var batteryReceiverRegistered = false
 
     private var ringMediaPlayer: MediaPlayer? = null
@@ -163,6 +171,7 @@ class BSyncForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        isBluetoothSuspended = !isBluetoothEnabled(this)
         createNotificationChannel()
         startForegroundCompat()
 
@@ -173,15 +182,27 @@ class BSyncForegroundService : Service() {
             onRingCommandReceived = {
                 startRinging()
             }
+            onBluetoothStateChanged = { isOn ->
+                if (isOn) {
+                    resumeForBluetoothOn()
+                } else {
+                    suspendForBluetoothOff()
+                }
+            }
         }
         callStateMonitor = CallStateMonitor(applicationContext)
 
-        registerBatteryReceiver()
+        if (!isBluetoothSuspended) {
+            registerBatteryReceiver()
+        }
         BSyncEventBus.register(eventListener)
 
         serviceScope.launch {
             bleGattServer.status.collect { snapshot ->
                 _bleStatus.value = snapshot
+                if (snapshot.status == BleServerStatus.BLUETOOTH_OFF && !isBluetoothSuspended) {
+                    suspendForBluetoothOff()
+                }
             }
         }
     }
@@ -203,7 +224,11 @@ class BSyncForegroundService : Service() {
 
         startForegroundCompat()
         bleGattServer.start()
-        callStateMonitor.start()
+        if (isBluetoothEnabled(this)) {
+            resumeForBluetoothOn()
+        } else {
+            suspendForBluetoothOff()
+        }
         return START_STICKY
     }
 
@@ -375,13 +400,58 @@ class BSyncForegroundService : Service() {
         activeRingtone = null
     }
 
+    private fun suspendForBluetoothOff() {
+        val work = {
+            isBluetoothSuspended = true
+            bleGattServer.pauseForBluetoothOff()
+            unregisterBatteryReceiver()
+            stopRinging()
+            callStateMonitor.stop()
+            _bleStatus.value = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
+            updateNotification()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            work()
+        } else {
+            mainHandler.post(work)
+        }
+    }
+
+    private fun resumeForBluetoothOn() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            performResumeForBluetoothOn()
+        } else {
+            mainHandler.post { performResumeForBluetoothOn() }
+        }
+    }
+
+    private fun performResumeForBluetoothOn() {
+        if (!BSyncPreferences.isSyncEnabled(this) || !isBluetoothEnabled(this)) {
+            return
+        }
+        isBluetoothSuspended = false
+        bleGattServer.resumeForBluetoothOn()
+        registerBatteryReceiver()
+        callStateMonitor.start()
+        updateNotification()
+    }
+
     private fun updateNotification() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(isRinging = _isRinging.value))
+        manager.notify(
+            NOTIFICATION_ID,
+            buildNotification(
+                isRinging = _isRinging.value,
+                isBluetoothOff = isBluetoothSuspended || !isBluetoothEnabled(this)
+            )
+        )
     }
 
     private fun startForegroundCompat() {
-        val notification = buildNotification(isRinging = _isRinging.value)
+        val notification = buildNotification(
+            isRinging = _isRinging.value,
+            isBluetoothOff = isBluetoothSuspended || !isBluetoothEnabled(this)
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -393,7 +463,10 @@ class BSyncForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(isRinging: Boolean = false): Notification {
+    private fun buildNotification(
+        isRinging: Boolean = false,
+        isBluetoothOff: Boolean = false
+    ): Notification {
         val launchIntent = Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -402,25 +475,28 @@ class BSyncForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val titleRes = when {
+            isRinging -> R.string.ringing_notification_title
+            isBluetoothOff -> R.string.bluetooth_off_notification_title
+            else -> R.string.service_notification_title
+        }
+        val textRes = when {
+            isRinging -> R.string.ringing_notification_text
+            isBluetoothOff -> R.string.bluetooth_off_notification_text
+            else -> R.string.service_notification_text
+        }
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bsync_notification)
-            .setContentTitle(
-                getString(
-                    if (isRinging) R.string.ringing_notification_title else R.string.service_notification_title
-                )
-            )
-            .setContentText(
-                getString(
-                    if (isRinging) R.string.ringing_notification_text else R.string.service_notification_text
-                )
-            )
+            .setContentTitle(getString(titleRes))
+            .setContentText(getString(textRes))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pendingIntent)
 
-        if (isRinging) {
+        if (isRinging && !isBluetoothOff) {
             val stopIntent = Intent(this, BSyncForegroundService::class.java).apply {
                 action = ACTION_STOP_RINGING
             }

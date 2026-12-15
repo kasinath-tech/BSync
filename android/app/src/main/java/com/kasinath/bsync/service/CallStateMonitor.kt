@@ -112,6 +112,7 @@ object CallStateCoordinator {
     @Synchronized
     fun onTelephonyStateChanged(context: Context, state: Int, rawNumber: String?) {
         if (!BSyncPreferences.isSyncEnabled(context)) return
+        if (!BSyncForegroundService.isBluetoothAvailable(context)) return
         val now = System.currentTimeMillis()
 
         when (state) {

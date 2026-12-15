@@ -76,6 +76,7 @@ class BSyncBleGattServer(private val context: Context) {
 
     var onDeviceSubscribed: ((BluetoothDevice) -> Unit)? = null
     var onRingCommandReceived: (() -> Unit)? = null
+    var onBluetoothStateChanged: ((Boolean) -> Unit)? = null
 
     private val chunkTimeoutRunnable = Runnable {
         inFlightChunk = null
@@ -91,10 +92,12 @@ class BSyncBleGattServer(private val context: Context) {
                     if (isStarted) {
                         startGattAndAdvertising()
                     }
+                    onBluetoothStateChanged?.invoke(true)
                 }
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
                     teardownGattAndAdvertising(restoreAdapterName = false)
                     _status.value = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
+                    onBluetoothStateChanged?.invoke(false)
                 }
             }
         }

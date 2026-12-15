@@ -47,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -117,9 +118,10 @@ private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
         HeaderSection(
             badgeText = uiState.statusBadgeText,
             isActive = uiState.syncEnabled &&
-                uiState.bluetoothEnabled &&
+                !uiState.isBluetoothOff &&
                 (uiState.bleStatus.status == BleServerStatus.CONNECTED ||
-                    uiState.bleStatus.status == BleServerStatus.ADVERTISING)
+                    uiState.bleStatus.status == BleServerStatus.ADVERTISING),
+            isDimmed = uiState.isBluetoothOff
         )
 
         if (uiState.isRinging) {
@@ -128,6 +130,7 @@ private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
 
         MasterToggleCard(
             enabled = uiState.syncEnabled,
+            isBluetoothOff = uiState.isBluetoothOff,
             onToggle = { enabled ->
                 if (enabled && !uiState.permissions.bluetoothPermissionsGranted) {
                     bluetoothLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
@@ -212,7 +215,7 @@ private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
 }
 
 @Composable
-private fun HeaderSection(badgeText: String, isActive: Boolean) {
+private fun HeaderSection(badgeText: String, isActive: Boolean, isDimmed: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -229,7 +232,8 @@ private fun HeaderSection(badgeText: String, isActive: Boolean) {
         Surface(
             color = BSyncColors.Surface,
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, BSyncColors.CardBorder)
+            border = BorderStroke(1.dp, BSyncColors.CardBorder),
+            modifier = Modifier.alpha(if (isDimmed) 0.7f else 1f)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -326,7 +330,11 @@ private fun StopRingingCard(onStopRinging: () -> Unit) {
 }
 
 @Composable
-private fun MasterToggleCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+private fun MasterToggleCard(
+    enabled: Boolean,
+    isBluetoothOff: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
     Surface(
         color = BSyncColors.Surface,
         shape = RoundedCornerShape(16.dp),
@@ -344,7 +352,8 @@ private fun MasterToggleCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 16.dp),
+                    .padding(end = 16.dp)
+                    .alpha(if (isBluetoothOff) 0.65f else 1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -354,10 +363,10 @@ private fun MasterToggleCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = if (enabled) {
-                        "Broadcasting notifications and calls to your Mac"
-                    } else {
-                        "Sync paused — no notifications or calls are sent"
+                    text = when {
+                        isBluetoothOff -> "Waiting for Bluetooth to turn back on..."
+                        enabled -> "Broadcasting notifications and calls to your Mac"
+                        else -> "Sync paused — no notifications or calls are sent"
                     },
                     color = BSyncColors.SecondaryText,
                     fontSize = 13.sp,
@@ -368,6 +377,7 @@ private fun MasterToggleCard(enabled: Boolean, onToggle: (Boolean) -> Unit) {
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggle,
+                modifier = Modifier.alpha(if (isBluetoothOff) 0.6f else 1f),
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = BSyncColors.Background,
                     checkedTrackColor = BSyncColors.PrimaryText,

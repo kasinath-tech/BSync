@@ -62,12 +62,12 @@ struct StatusPairingView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(bleManager.status.isConnected ? Color.white : mutedGray)
+                        .fill(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? Color.white : mutedGray)
                         .frame(width: 7, height: 7)
 
-                    Text(bleManager.status.label)
+                    Text(bleManager.isBluetoothPoweredOn ? bleManager.status.label : "Bluetooth Off")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(bleManager.status.isConnected ? .white : mutedGray)
+                        .foregroundColor(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? .white : mutedGray)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
@@ -79,7 +79,9 @@ struct StatusPairingView: View {
                         .stroke(cardBorder, lineWidth: 1)
                 )
 
-                if bleManager.status.isConnected, let batteryLevel = bleManager.phoneBatteryLevel {
+                if bleManager.isBluetoothPoweredOn,
+                   bleManager.status.isConnected,
+                   let batteryLevel = bleManager.phoneBatteryLevel {
                     HStack(spacing: 5) {
                         Image(systemName: batterySymbolName(level: batteryLevel, isCharging: bleManager.isPhoneCharging))
                             .font(.system(size: 11.5, weight: .medium))
@@ -123,15 +125,15 @@ struct StatusPairingView: View {
                     }
                 }
                 .buttonStyle(MonochromeButtonStyle(prominent: false))
-                .disabled(!bleManager.status.isConnected)
-                .opacity(bleManager.status.isConnected ? 1.0 : 0.4)
+                .disabled(!bleManager.isBluetoothPoweredOn || !bleManager.status.isConnected)
+                .opacity(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? 1.0 : 0.4)
             }
 
             if let pairedId = bleManager.pairedDeviceId {
                 HStack(spacing: 12) {
                     Image(systemName: "iphone")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white)
+                        .foregroundColor(bleManager.isBluetoothPoweredOn ? .white : mutedGray)
                         .frame(width: 32, height: 32)
                         .background(Color(red: 0.11, green: 0.11, blue: 0.118))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -139,11 +141,15 @@ struct StatusPairingView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(bleManager.pairedDeviceName ?? BSyncProtocol.advertisedLocalName)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(bleManager.isBluetoothPoweredOn ? .white : mutedGray)
 
-                        Text(bleManager.status.isConnected ? "Active BLE GATT link" : "Auto-reconnect enabled")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(mutedGray)
+                        Text(
+                            !bleManager.isBluetoothPoweredOn
+                                ? "All features paused until Bluetooth is turned on"
+                                : (bleManager.status.isConnected ? "Active BLE GATT link" : "Auto-reconnect enabled")
+                        )
+                        .font(.system(size: 11.5))
+                        .foregroundColor(mutedGray)
                     }
 
                     Spacer()
@@ -163,10 +169,14 @@ struct StatusPairingView: View {
                 .id(pairedId)
             } else {
                 HStack {
-                    Text("No Android device paired yet. Enable BSync on your phone and select it below.")
-                        .font(.system(size: 12))
-                        .foregroundColor(mutedGray)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        !bleManager.isBluetoothPoweredOn
+                            ? "All features paused until Bluetooth is turned on"
+                            : "No Android device paired yet. Enable BSync on your phone and select it below."
+                    )
+                    .font(.system(size: 12))
+                    .foregroundColor(mutedGray)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -258,14 +268,22 @@ struct StatusPairingView: View {
                 Spacer()
 
                 Button("Rescan") {
-                    bleManager.refreshScan()
+                    bleManager.rescan()
                 }
                 .buttonStyle(MonochromeButtonStyle(prominent: false))
+                .disabled(!bleManager.isBluetoothPoweredOn)
+                .opacity(bleManager.isBluetoothPoweredOn ? 1.0 : 0.4)
             }
 
             ScrollView {
                 VStack(spacing: 8) {
-                    if bleManager.discoveredDevices.isEmpty {
+                    if !bleManager.isBluetoothPoweredOn {
+                        Text("Bluetooth is off — scanning paused")
+                            .font(.system(size: 12))
+                            .foregroundColor(mutedGray)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                    } else if bleManager.discoveredDevices.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)

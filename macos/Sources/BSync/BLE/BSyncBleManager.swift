@@ -5,7 +5,13 @@ import Foundation
 
 @MainActor
 final class BSyncBleManager: NSObject, ObservableObject {
-    @Published private(set) var status: BleConnectionStatus = .scanning
+    @Published private(set) var status: BleConnectionStatus = .bluetoothOff {
+        didSet {
+            statusText = isBluetoothPoweredOn ? status.label : BleConnectionStatus.bluetoothOff.label
+        }
+    }
+    @Published private(set) var statusText: String = BleConnectionStatus.bluetoothOff.label
+    @Published private(set) var isBluetoothPoweredOn: Bool = false
     @Published private(set) var discoveredDevices: [DiscoveredBSyncDevice] = []
     @Published private(set) var pairedDeviceId: UUID?
     @Published private(set) var pairedDeviceName: String?
@@ -15,6 +21,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     @Published private(set) var isRingingFeedback: Bool = false
 
     var onEventReceived: ((BSyncEvent) -> Void)?
+    var onBluetoothDisabled: (() -> Void)?
 
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
@@ -72,6 +79,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     func connect(to deviceId: UUID) {
+        guard isBluetoothPoweredOn, centralManager.state == .poweredOn else { return }
         lastConnectionError = nil
         notifyRetryTask?.cancel()
         let name = advertisedNamesById[deviceId] ?? peripheralsById[deviceId]?.name ?? BSyncProtocol.advertisedLocalName
@@ -115,7 +123,9 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     func ringPhone() {
-        guard isEncryptedLinkVerified,
+        guard isBluetoothPoweredOn,
+              centralManager.state == .poweredOn,
+              isEncryptedLinkVerified,
               let peripheral = activePeripheral,
               peripheral.state == .connected else {
             return
@@ -148,7 +158,11 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     func refreshScan() {
-        guard centralManager.state == .poweredOn else { return }
+        rescan()
+    }
+
+    func rescan() {
+        guard isBluetoothPoweredOn, centralManager.state == .poweredOn else { return }
         discoveredDevices.removeAll()
         centralManager.stopScan()
         attemptScanAndReconnect()
@@ -174,7 +188,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     private func attemptScanAndReconnect() {
-        guard centralManager.state == .poweredOn else { return }
+        guard isBluetoothPoweredOn, centralManager.state == .poweredOn else { return }
 
         if let active = activePeripheral, active.state == .connected {
             return
@@ -267,27 +281,49 @@ extension BSyncBleManager: CBCentralManagerDelegate {
             guard let self else { return }
             switch state {
             case .poweredOn:
+                self.isBluetoothPoweredOn = true
                 self.lastConnectionError = nil
                 self.attemptScanAndReconnect()
-            case .poweredOff:
+            case .poweredOff, .unauthorized, .unsupported, .resetting, .unknown:
                 central.stopScan()
+                if let active = self.activePeripheral {
+                    central.cancelPeripheralConnection(active)
+                }
+                self.reconnectTask?.cancel()
+                self.reconnectTask = nil
                 self.resetConnectionState()
                 self.peripheralsById.removeAll()
                 self.advertisedNamesById.removeAll()
                 self.rssiById.removeAll()
                 self.discoveredDevices.removeAll()
-                self.status = .bluetoothOff
-            case .unauthorized:
-                self.resetConnectionState()
-                self.status = .unauthorized
-            case .unsupported:
-                self.resetConnectionState()
-                self.status = .unsupported
-            case .resetting, .unknown:
-                self.resetConnectionState()
-                self.status = .scanning
+                self.isBluetoothPoweredOn = false
+                self.onBluetoothDisabled?()
+                switch state {
+                case .poweredOff:
+                    self.status = .bluetoothOff
+                case .unauthorized:
+                    self.status = .unauthorized
+                case .unsupported:
+                    self.status = .unsupported
+                case .resetting, .unknown:
+                    self.status = .bluetoothOff
+                default:
+                    self.status = .bluetoothOff
+                }
+                self.statusText = BleConnectionStatus.bluetoothOff.label
             @unknown default:
-                self.status = .scanning
+                central.stopScan()
+                if let active = self.activePeripheral {
+                    central.cancelPeripheralConnection(active)
+                }
+                self.reconnectTask?.cancel()
+                self.reconnectTask = nil
+                self.resetConnectionState()
+                self.discoveredDevices.removeAll()
+                self.isBluetoothPoweredOn = false
+                self.onBluetoothDisabled?()
+                self.status = .bluetoothOff
+                self.statusText = BleConnectionStatus.bluetoothOff.label
             }
         }
     }

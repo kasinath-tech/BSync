@@ -22,6 +22,7 @@ class BSyncNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val statusBarNotification = sbn ?: return
         if (!BSyncPreferences.isSyncEnabled(this)) return
+        if (!BSyncForegroundService.isBluetoothAvailable(this)) return
 
         // Avoid mirroring BSync's own persistent foreground service notification.
         if (statusBarNotification.packageName == packageName) return

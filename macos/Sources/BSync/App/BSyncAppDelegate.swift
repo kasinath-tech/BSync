@@ -29,6 +29,10 @@ final class BSyncAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         bleManager.onEventReceived = { [weak self] event in
             self?.overlayManager.handle(event)
         }
+        bleManager.onBluetoothDisabled = { [weak self] in
+            self?.overlayManager.dismissAllNotifications()
+            self?.overlayManager.dismissCallPopup()
+        }
 
         if !isLaunchedAsLoginItem() {
             showStatusWindow()

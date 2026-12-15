@@ -11,7 +11,7 @@ enum BleConnectionStatus: Equatable, Sendable {
     var label: String {
         switch self {
         case .bluetoothOff:
-            return "Bluetooth Off"
+            return "Bluetooth Off — Waiting"
         case .unauthorized:
             return "Bluetooth Unauthorized"
         case .unsupported:
