@@ -62,12 +62,12 @@ struct StatusPairingView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? Color.white : mutedGray)
+                        .fill(bleManager.isBluetoothPoweredOn && bleManager.isConnected ? Color.white : mutedGray)
                         .frame(width: 7, height: 7)
 
                     Text(bleManager.isBluetoothPoweredOn ? bleManager.status.label : "Bluetooth Off")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? .white : mutedGray)
+                        .foregroundColor(bleManager.isBluetoothPoweredOn && bleManager.isConnected ? .white : mutedGray)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
@@ -80,7 +80,7 @@ struct StatusPairingView: View {
                 )
 
                 if bleManager.isBluetoothPoweredOn,
-                   bleManager.status.isConnected,
+                   bleManager.isConnected,
                    let batteryLevel = bleManager.phoneBatteryLevel {
                     HStack(spacing: 5) {
                         Image(systemName: batterySymbolName(level: batteryLevel, isCharging: bleManager.isPhoneCharging))
@@ -125,8 +125,8 @@ struct StatusPairingView: View {
                     }
                 }
                 .buttonStyle(MonochromeButtonStyle(prominent: false))
-                .disabled(!bleManager.isBluetoothPoweredOn || !bleManager.status.isConnected)
-                .opacity(bleManager.isBluetoothPoweredOn && bleManager.status.isConnected ? 1.0 : 0.4)
+                .disabled(!bleManager.isBluetoothPoweredOn || !bleManager.isConnected)
+                .opacity(bleManager.isBluetoothPoweredOn && bleManager.isConnected ? 1.0 : 0.4)
             }
 
             if let pairedId = bleManager.pairedDeviceId {
@@ -146,7 +146,7 @@ struct StatusPairingView: View {
                         Text(
                             !bleManager.isBluetoothPoweredOn
                                 ? "All features paused until Bluetooth is turned on"
-                                : (bleManager.status.isConnected ? "Active BLE GATT link" : "Auto-reconnect enabled")
+                                : (bleManager.isConnected ? "Active BLE GATT link" : "Auto-reconnect enabled")
                         )
                         .font(.system(size: 11.5))
                         .foregroundColor(mutedGray)
@@ -310,7 +310,7 @@ struct StatusPairingView: View {
 
                                 Spacer()
 
-                                if device.isPairedTarget && bleManager.status.isConnected {
+                                if device.isPairedTarget && bleManager.isConnected {
                                     Text("Connected")
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundColor(mutedGray)

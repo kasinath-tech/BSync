@@ -12,6 +12,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
     @Published private(set) var statusText: String = BleConnectionStatus.bluetoothOff.label
     @Published private(set) var isBluetoothPoweredOn: Bool = false
+    @Published private(set) var isConnected: Bool = false
     @Published private(set) var discoveredDevices: [DiscoveredBSyncDevice] = []
     @Published private(set) var pairedDeviceId: UUID?
     @Published private(set) var pairedDeviceName: String?
@@ -38,6 +39,9 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var activePeripheral: CBPeripheral?
     private var commandCharacteristic: CBCharacteristic?
     private var isEncryptedLinkVerified = false
+    private var serviceDiscoveryRetryCount = 0
+    private var serviceDiscoveryRetryTask: Task<Void, Never>?
+    private var healthCheckTask: Task<Void, Never>?
     private var notifyRetryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var ringingFeedbackTask: Task<Void, Never>?
@@ -70,6 +74,8 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     deinit {
+        serviceDiscoveryRetryTask?.cancel()
+        healthCheckTask?.cancel()
         notifyRetryTask?.cancel()
         reconnectTask?.cancel()
         ringingFeedbackTask?.cancel()
@@ -125,6 +131,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     func ringPhone() {
         guard isBluetoothPoweredOn,
               centralManager.state == .poweredOn,
+              isConnected,
               isEncryptedLinkVerified,
               let peripheral = activePeripheral,
               peripheral.state == .connected else {
@@ -144,8 +151,16 @@ final class BSyncBleManager: NSObject, ObservableObject {
     }
 
     private func resetConnectionState(clearPeripheral: Bool = true) {
+        serviceDiscoveryRetryTask?.cancel()
+        serviceDiscoveryRetryTask = nil
+        serviceDiscoveryRetryCount = 0
+        healthCheckTask?.cancel()
+        healthCheckTask = nil
         notifyRetryTask?.cancel()
+        notifyRetryTask = nil
         ringingFeedbackTask?.cancel()
+        ringingFeedbackTask = nil
+        isConnected = false
         isEncryptedLinkVerified = false
         phoneBatteryLevel = nil
         isPhoneCharging = false
@@ -227,12 +242,55 @@ final class BSyncBleManager: NSObject, ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(8))
                 guard let self, !Task.isCancelled else { break }
-                if self.centralManager.state == .poweredOn,
+                if self.isBluetoothPoweredOn,
+                   self.centralManager.state == .poweredOn,
+                   !self.isConnected,
                    self.activePeripheral == nil || self.activePeripheral?.state == .disconnected {
                     self.attemptScanAndReconnect()
                 }
             }
         }
+    }
+
+    private func startHealthCheckLoop() {
+        healthCheckTask?.cancel()
+        healthCheckTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, self.isConnected else { break }
+                guard self.isBluetoothPoweredOn,
+                      self.centralManager.state == .poweredOn,
+                      let peripheral = self.activePeripheral,
+                      peripheral.state == .connected,
+                      peripheral.services?.contains(where: { $0.uuid == self.serviceUUID }) == true else {
+                    self.handleDeadLinkDetected()
+                    break
+                }
+            }
+        }
+    }
+
+    private func handleDeadLinkDetected() {
+        let stalePeripheral = activePeripheral
+        resetConnectionState()
+        if let stalePeripheral {
+            centralManager.cancelPeripheralConnection(stalePeripheral)
+        }
+        guard isBluetoothPoweredOn, centralManager.state == .poweredOn else {
+            status = .bluetoothOff
+            return
+        }
+        status = .disconnectedScanning
+        if let stalePeripheral, stalePeripheral.identifier == pairedDeviceId {
+            stalePeripheral.delegate = self
+            activePeripheral = stalePeripheral
+            centralManager.connect(stalePeripheral, options: nil)
+        }
+        centralManager.scanForPeripherals(
+            withServices: [serviceUUID],
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+        )
+        startReconnectLoopIfNeeded()
     }
 
     private func connectPeripheral(_ peripheral: CBPeripheral, displayName: String) {
@@ -361,6 +419,11 @@ extension BSyncBleManager: CBCentralManagerDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.lastConnectionError = nil
+            self.isConnected = false
+            self.isEncryptedLinkVerified = false
+            self.serviceDiscoveryRetryTask?.cancel()
+            self.serviceDiscoveryRetryTask = nil
+            self.serviceDiscoveryRetryCount = 0
             self.activePeripheral = peripheral
             peripheral.delegate = self
             let name = self.displayName(for: peripheral)
@@ -379,8 +442,12 @@ extension BSyncBleManager: CBCentralManagerDelegate {
             guard let self else { return }
             self.resetConnectionState()
             self.lastConnectionError = message
-            self.status = .scanning
-            self.attemptScanAndReconnect()
+            if self.isBluetoothPoweredOn, central.state == .poweredOn {
+                self.status = .disconnectedScanning
+                self.attemptScanAndReconnect()
+            } else {
+                self.status = .bluetoothOff
+            }
         }
     }
 
@@ -392,8 +459,21 @@ extension BSyncBleManager: CBCentralManagerDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.resetConnectionState()
-            self.status = .scanning
-            self.attemptScanAndReconnect()
+            guard self.isBluetoothPoweredOn, central.state == .poweredOn else {
+                self.status = .bluetoothOff
+                return
+            }
+            self.status = .disconnectedScanning
+            if peripheral.identifier == self.pairedDeviceId || self.pairedDeviceId == nil {
+                peripheral.delegate = self
+                self.activePeripheral = peripheral
+                central.connect(peripheral, options: nil)
+            }
+            central.scanForPeripherals(
+                withServices: [self.serviceUUID],
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+            self.startReconnectLoopIfNeeded()
         }
     }
 }
@@ -402,17 +482,49 @@ extension BSyncBleManager: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         let errMessage = error?.localizedDescription
         let services = peripheral.services
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, peripheral] in
             guard let self else { return }
-            if let errMessage {
-                self.lastConnectionError = errMessage
+            guard self.isBluetoothPoweredOn,
+                  self.centralManager.state == .poweredOn,
+                  peripheral.state == .connected else {
                 return
             }
-            guard let service = services?.first(where: { $0.uuid == self.serviceUUID }) else {
-                self.lastConnectionError = "BSync GATT service not found on peripheral."
+
+            if errMessage == nil,
+               let service = services?.first(where: { $0.uuid == self.serviceUUID }) {
+                self.serviceDiscoveryRetryCount = 0
+                self.serviceDiscoveryRetryTask?.cancel()
+                self.serviceDiscoveryRetryTask = nil
+                peripheral.discoverCharacteristics([self.eventCharUUID, self.commandCharUUID], for: service)
                 return
             }
-            peripheral.discoverCharacteristics([self.eventCharUUID, self.commandCharUUID], for: service)
+
+            self.isConnected = false
+            self.isEncryptedLinkVerified = false
+
+            if self.serviceDiscoveryRetryCount < 3 {
+                self.serviceDiscoveryRetryCount += 1
+                self.serviceDiscoveryRetryTask?.cancel()
+                self.serviceDiscoveryRetryTask = Task { @MainActor [weak self, weak peripheral = peripheral] in
+                    try? await Task.sleep(for: .seconds(1.0))
+                    guard let self,
+                          !Task.isCancelled,
+                          self.isBluetoothPoweredOn,
+                          self.centralManager.state == .poweredOn,
+                          let peripheral,
+                          peripheral.state == .connected else {
+                        return
+                    }
+                    peripheral.discoverServices([self.serviceUUID])
+                }
+                return
+            }
+
+            self.lastConnectionError = errMessage ?? "BSync GATT service not found on peripheral."
+            self.resetConnectionState()
+            self.centralManager.cancelPeripheralConnection(peripheral)
+            self.status = .disconnectedScanning
+            self.attemptScanAndReconnect()
         }
     }
 
@@ -426,14 +538,17 @@ extension BSyncBleManager: CBPeripheralDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let errMessage {
+                self.isConnected = false
                 self.lastConnectionError = errMessage
                 return
             }
             guard let characteristic = chars?.first(where: { $0.uuid == self.eventCharUUID }) else {
+                self.isConnected = false
                 self.lastConnectionError = "BSync event characteristic not found."
                 return
             }
             self.commandCharacteristic = chars?.first(where: { $0.uuid == self.commandCharUUID })
+            self.isConnected = false
             self.isEncryptedLinkVerified = false
             self.phoneBatteryLevel = nil
             self.isPhoneCharging = false
@@ -467,20 +582,23 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 } else {
                     self.lastConnectionError = nsError.localizedDescription
                 }
-                self.status = .scanning
+                self.status = .disconnectedScanning
                 return
             }
             if isNotifying {
                 self.notifyRetryTask?.cancel()
                 self.isEncryptedLinkVerified = true
+                self.isConnected = true
                 self.lastConnectionError = nil
                 let name = self.displayName(for: peripheral)
                 self.savePairedDevice(id: peripheral.identifier, name: name)
                 self.status = .connected(deviceName: name)
                 self.centralManager.stopScan()
                 self.refreshDiscoveredList()
+                self.startHealthCheckLoop()
             } else {
                 self.resetConnectionState(clearPeripheral: false)
+                self.status = .disconnectedScanning
             }
         }
     }

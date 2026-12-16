@@ -5,6 +5,7 @@ enum BleConnectionStatus: Equatable, Sendable {
     case unauthorized
     case unsupported
     case scanning
+    case disconnectedScanning
     case connecting(deviceName: String)
     case connected(deviceName: String)
 
@@ -18,6 +19,8 @@ enum BleConnectionStatus: Equatable, Sendable {
             return "BLE Unsupported"
         case .scanning:
             return "Scanning for BSync"
+        case .disconnectedScanning:
+            return "Disconnected — Scanning..."
         case .connecting(let name):
             return "Connecting to \(name)"
         case .connected(let name):

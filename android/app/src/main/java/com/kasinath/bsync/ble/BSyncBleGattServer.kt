@@ -66,6 +66,9 @@ class BSyncBleGattServer(private val context: Context) {
     @Volatile
     private var isAdvertising = false
 
+    @Volatile
+    private var isServiceAdded = false
+
     private var gattServer: BluetoothGattServer? = null
     private var eventCharacteristic: BluetoothGattCharacteristic? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -78,6 +81,12 @@ class BSyncBleGattServer(private val context: Context) {
     var onRingCommandReceived: (() -> Unit)? = null
     var onBluetoothStateChanged: ((Boolean) -> Unit)? = null
 
+    private val bluetoothOnStartRunnable = Runnable {
+        if (isStarted) {
+            startGattAndAdvertising()
+        }
+    }
+
     private val chunkTimeoutRunnable = Runnable {
         inFlightChunk = null
         dispatchNextChunk()
@@ -89,12 +98,11 @@ class BSyncBleGattServer(private val context: Context) {
             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
             when (state) {
                 BluetoothAdapter.STATE_ON -> {
-                    if (isStarted) {
-                        startGattAndAdvertising()
-                    }
+                    scheduleStartAfterBluetoothOn()
                     onBluetoothStateChanged?.invoke(true)
                 }
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    mainHandler.removeCallbacks(bluetoothOnStartRunnable)
                     teardownGattAndAdvertising(restoreAdapterName = false)
                     _status.value = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
                     onBluetoothStateChanged?.invoke(false)
@@ -121,6 +129,20 @@ class BSyncBleGattServer(private val context: Context) {
     }
 
     private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid != BSyncProtocol.SERVICE_UUID) return
+            mainHandler.post {
+                if (!isStarted || gattServer == null) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    isServiceAdded = true
+                    startAdvertisingInternal(includeScanResponseName = true)
+                    updateStatusSnapshot()
+                } else {
+                    isServiceAdded = false
+                }
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 deviceMtus.putIfAbsent(device.address, BSyncProtocol.DEFAULT_MTU)
@@ -336,7 +358,16 @@ class BSyncBleGattServer(private val context: Context) {
 
     fun resumeForBluetoothOn() {
         if (isStarted) {
-            startGattAndAdvertising()
+            scheduleStartAfterBluetoothOn()
+        }
+    }
+
+    private fun scheduleStartAfterBluetoothOn() {
+        mainHandler.removeCallbacks(bluetoothOnStartRunnable)
+        if (isStarted && gattServer == null) {
+            mainHandler.postDelayed(bluetoothOnStartRunnable, 500L)
+        } else if (isStarted) {
+            refreshState()
         }
     }
 
@@ -411,6 +442,7 @@ class BSyncBleGattServer(private val context: Context) {
         applyBSyncAdapterNameIfNeeded(adapter)
 
         if (gattServer == null) {
+            isServiceAdded = false
             val server = bluetoothManager?.openGattServer(context, gattServerCallback)
             if (server == null) {
                 _status.value = BleStatusSnapshot(BleServerStatus.BLUETOOTH_OFF)
@@ -442,13 +474,25 @@ class BSyncBleGattServer(private val context: Context) {
             )
             service.addCharacteristic(characteristic)
             service.addCharacteristic(commandCharacteristic)
-            server.addService(service)
 
             gattServer = server
             eventCharacteristic = characteristic
+
+            val added = runCatching { server.addService(service) }.getOrDefault(false)
+            if (!added) {
+                runCatching { server.clearServices() }
+                runCatching { server.close() }
+                gattServer = null
+                eventCharacteristic = null
+                isServiceAdded = false
+            }
+            updateStatusSnapshot()
+            return
         }
 
-        startAdvertisingInternal(includeScanResponseName = true)
+        if (isServiceAdded && !isAdvertising) {
+            startAdvertisingInternal(includeScanResponseName = true)
+        }
         updateStatusSnapshot()
     }
 
@@ -491,12 +535,14 @@ class BSyncBleGattServer(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun teardownGattAndAdvertising(restoreAdapterName: Boolean) {
+        mainHandler.removeCallbacks(bluetoothOnStartRunnable)
         mainHandler.removeCallbacks(chunkTimeoutRunnable)
         inFlightChunk = null
         sendQueue.clear()
         subscribedDevices.clear()
         deviceMtus.clear()
         isAdvertising = false
+        isServiceAdded = false
 
         if (hasAdvertisePermission()) {
             runCatching { advertiser?.stopAdvertising(advertiseCallback) }
@@ -504,6 +550,7 @@ class BSyncBleGattServer(private val context: Context) {
         advertiser = null
 
         if (hasConnectPermission()) {
+            runCatching { gattServer?.clearServices() }
             runCatching { gattServer?.close() }
             if (restoreAdapterName) {
                 restoreOriginalAdapterName()
