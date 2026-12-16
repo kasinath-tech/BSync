@@ -28,10 +28,13 @@ import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.protocol.BSyncBatteryPayload
+import com.kasinath.bsync.protocol.BSyncClipboardPayload
 import com.kasinath.bsync.protocol.BSyncCommandParser
 import com.kasinath.bsync.protocol.BSyncPayload
 import com.kasinath.bsync.protocol.BSyncProtocol
 import com.kasinath.bsync.protocol.BlePacketChunker
+import com.kasinath.bsync.protocol.BlePacketReassembler
+import com.kasinath.bsync.protocol.IncomingCommand
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +54,7 @@ class BSyncBleGattServer(private val context: Context) {
         get() = bluetoothManager?.adapter
 
     private val chunker = BlePacketChunker()
+    private val incomingCommandReassembler = BlePacketReassembler()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val subscribedDevices = ConcurrentHashMap<String, BluetoothDevice>()
@@ -79,6 +83,7 @@ class BSyncBleGattServer(private val context: Context) {
 
     var onDeviceSubscribed: ((BluetoothDevice) -> Unit)? = null
     var onRingCommandReceived: (() -> Unit)? = null
+    var onClipboardTextReceived: ((String) -> Unit)? = null
     var onBluetoothStateChanged: ((Boolean) -> Unit)? = null
 
     private val bluetoothOnStartRunnable = Runnable {
@@ -150,6 +155,9 @@ class BSyncBleGattServer(private val context: Context) {
                 subscribedDevices.remove(device.address)
                 deviceMtus.remove(device.address)
                 purgeQueuedChunksForDevice(device.address)
+                if (subscribedDevices.isEmpty()) {
+                    incomingCommandReassembler.reset()
+                }
                 updateStatusSnapshot()
             }
         }
@@ -312,17 +320,47 @@ class BSyncBleGattServer(private val context: Context) {
                 return
             }
 
-            val command = BSyncCommandParser.parseCommand(value)
-            if (command == BSyncCommandParser.COMMAND_RING) {
-                if (responseNeeded) {
-                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-                }
-                mainHandler.post {
-                    onRingCommandReceived?.invoke()
-                }
-            } else {
+            if (value.isEmpty()) {
                 if (responseNeeded) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                }
+                return
+            }
+
+            val completeBytes: ByteArray? = if (value[0] == BSyncProtocol.PROTOCOL_VERSION) {
+                val reassembled = incomingCommandReassembler.ingest(value)
+                if (reassembled == null) {
+                    if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                    return
+                }
+                reassembled
+            } else {
+                value
+            }
+
+            when (val incoming = BSyncCommandParser.parseIncoming(completeBytes)) {
+                IncomingCommand.Ring -> {
+                    if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                    mainHandler.post {
+                        onRingCommandReceived?.invoke()
+                    }
+                }
+                is IncomingCommand.Clipboard -> {
+                    if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                    }
+                    mainHandler.post {
+                        onClipboardTextReceived?.invoke(incoming.text)
+                    }
+                }
+                null -> {
+                    if (responseNeeded) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+                    }
                 }
             }
         }
@@ -404,6 +442,11 @@ class BSyncBleGattServer(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun enqueueBatteryStatus(payload: BSyncBatteryPayload, targetDevice: BluetoothDevice? = null) {
         enqueueJsonBytes(payload.toJsonBytes(), targetDevice)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun enqueueClipboardText(text: String) {
+        enqueueJsonBytes(BSyncClipboardPayload(text).toJsonBytes())
     }
 
     @SuppressLint("MissingPermission")
@@ -541,6 +584,7 @@ class BSyncBleGattServer(private val context: Context) {
         sendQueue.clear()
         subscribedDevices.clear()
         deviceMtus.clear()
+        incomingCommandReassembler.reset()
         isAdvertising = false
         isServiceAdded = false
 

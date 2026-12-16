@@ -115,6 +115,39 @@ struct BlePacketReassemblerTests {
         #expect(reassembler.ingestMessage(packets[0]) == .event(event))
     }
 
+    @Test("Clipboard payload chunking, 8 KB UTF-8 capping, and loop prevention")
+    func clipboardSyncProtocolAndLoopPrevention() throws {
+        let reassembler = BlePacketReassembler()
+        let chunker = BlePacketChunker()
+        let tracker = ClipboardSyncTracker()
+
+        // Multi-byte UTF-8 boundary check: 3000 4-byte emoji exceeds 8192 bytes.
+        let oversizedEmoji = String(repeating: "🔑", count: 3000)
+        let capped = ClipboardSyncHelper.capUtf8(oversizedEmoji)
+        #expect(Data(capped.utf8).count == 8192)
+
+        // Chunked 8 KB clipboard message round-trip through BlePacketChunker -> BlePacketReassembler.
+        let payload = try JSONEncoder().encode(BSyncClipboardPayload(text: capped))
+        let chunks = chunker.chunk(payload, maxAttPayload: 500)
+        #expect(chunks.count > 1)
+        var decoded: BSyncMessage?
+        for chunk in chunks {
+            decoded = reassembler.ingestMessage(chunk)
+        }
+        #expect(decoded == .clipboard(BSyncClipboardPayload(text: capped)))
+
+        // Loop prevention: sending "hello" suppresses echo on incoming "hello".
+        #expect(tracker.prepareOutgoing("hello") == "hello")
+        #expect(tracker.prepareOutgoing("hello") == nil)
+        #expect(tracker.acceptIncoming("hello") == nil)
+
+        // Receiving "world" suppresses outgoing echo of "world", then allows sending "hello" again.
+        #expect(tracker.acceptIncoming("world") == "world")
+        #expect(tracker.acceptIncoming("world") == nil)
+        #expect(tracker.prepareOutgoing("world") == nil)
+        #expect(tracker.prepareOutgoing("hello") == "hello")
+    }
+
     private func makePackets(for event: BSyncEvent, messageId: UInt8, maxBodyBytes: Int) throws -> [Data] {
         let json = try JSONEncoder().encode(event)
         return makePackets(forJsonData: json, messageId: messageId, maxBodyBytes: maxBodyBytes)

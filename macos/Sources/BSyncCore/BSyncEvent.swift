@@ -43,7 +43,18 @@ public struct BSyncBatteryStatus: Codable, Sendable, Equatable {
     }
 }
 
+public struct BSyncClipboardPayload: Codable, Sendable, Equatable {
+    public let type: String
+    public let text: String
+
+    public init(type: String = "clipboard", text: String) {
+        self.type = type
+        self.text = text
+    }
+}
+
 public enum BSyncMessage: Sendable, Equatable {
     case event(BSyncEvent)
     case battery(BSyncBatteryStatus)
+    case clipboard(BSyncClipboardPayload)
 }

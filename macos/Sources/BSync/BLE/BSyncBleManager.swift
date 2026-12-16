@@ -20,17 +20,22 @@ final class BSyncBleManager: NSObject, ObservableObject {
     @Published private(set) var phoneBatteryLevel: Int?
     @Published private(set) var isPhoneCharging: Bool = false
     @Published private(set) var isRingingFeedback: Bool = false
+    @Published private(set) var isClipboardSyncEnabled: Bool
 
     var onEventReceived: ((BSyncEvent) -> Void)?
     var onBluetoothDisabled: (() -> Void)?
 
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
+    private static let clipboardSyncDefaultsKey = "clipboardSyncEnabled"
 
     private nonisolated let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
     private nonisolated let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
     private nonisolated let commandCharUUID = CBUUID(string: BSyncProtocol.commandCharacteristicUUIDString)
     private let reassembler = BlePacketReassembler()
+    private let commandChunker = BlePacketChunker()
+    private let clipboardTracker = ClipboardSyncTracker()
+    private let jsonEncoder = JSONEncoder()
 
     private var centralManager: CBCentralManager!
     private var peripheralsById: [UUID: CBPeripheral] = [:]
@@ -42,12 +47,17 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var serviceDiscoveryRetryCount = 0
     private var serviceDiscoveryRetryTask: Task<Void, Never>?
     private var healthCheckTask: Task<Void, Never>?
+    private var clipboardPollTask: Task<Void, Never>?
+    private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
+    private var writeQueue: [Data] = []
+    private var isWriteInFlight = false
     private var notifyRetryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var ringingFeedbackTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
 
     override init() {
+        self.isClipboardSyncEnabled = UserDefaults.standard.object(forKey: Self.clipboardSyncDefaultsKey) as? Bool ?? true
         super.init()
 
         if let savedUUID = UserDefaults.standard.string(forKey: Self.pairedUUIDDefaultsKey),
@@ -76,6 +86,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     deinit {
         serviceDiscoveryRetryTask?.cancel()
         healthCheckTask?.cancel()
+        clipboardPollTask?.cancel()
         notifyRetryTask?.cancel()
         reconnectTask?.cancel()
         ringingFeedbackTask?.cancel()
@@ -128,6 +139,17 @@ final class BSyncBleManager: NSObject, ObservableObject {
         attemptScanAndReconnect()
     }
 
+    func setClipboardSyncEnabled(_ enabled: Bool) {
+        isClipboardSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.clipboardSyncDefaultsKey)
+        if enabled {
+            startClipboardPollingIfNeeded()
+        } else {
+            stopClipboardPolling()
+            clipboardTracker.reset()
+        }
+    }
+
     func ringPhone() {
         guard isBluetoothPoweredOn,
               centralManager.state == .poweredOn,
@@ -145,9 +167,91 @@ final class BSyncBleManager: NSObject, ObservableObject {
                 self?.isRingingFeedback = false
             }
         }
-        guard let commandCharacteristic else { return }
-        let payload = Data("{\"command\":\"ring\"}".utf8)
-        peripheral.writeValue(payload, for: commandCharacteristic, type: .withResponse)
+        enqueueCommandPayload(Data("{\"command\":\"ring\"}".utf8))
+    }
+
+    private func enqueueCommandPayload(_ data: Data) {
+        guard isBluetoothPoweredOn,
+              centralManager.state == .poweredOn,
+              isConnected,
+              isEncryptedLinkVerified,
+              let peripheral = activePeripheral,
+              peripheral.state == .connected,
+              commandCharacteristic != nil else {
+            return
+        }
+        let maxAttPayload = min(max(peripheral.maximumWriteValueLength(for: .withoutResponse), 20), 500)
+        let packets: [Data] = if data.count <= maxAttPayload {
+            [data]
+        } else {
+            commandChunker.chunk(data, maxAttPayload: maxAttPayload)
+        }
+        for packet in packets where writeQueue.count < 256 {
+            writeQueue.append(packet)
+        }
+        dispatchNextWrite()
+    }
+
+    private func dispatchNextWrite() {
+        guard !isWriteInFlight, !writeQueue.isEmpty else { return }
+        guard isBluetoothPoweredOn,
+              centralManager.state == .poweredOn,
+              isConnected,
+              isEncryptedLinkVerified,
+              let peripheral = activePeripheral,
+              peripheral.state == .connected,
+              let commandCharacteristic else {
+            writeQueue.removeAll()
+            return
+        }
+        let next = writeQueue.removeFirst()
+        isWriteInFlight = true
+        peripheral.writeValue(next, for: commandCharacteristic, type: .withResponse)
+    }
+
+    private func startClipboardPollingIfNeeded() {
+        guard isBluetoothPoweredOn,
+              centralManager.state == .poweredOn,
+              isConnected,
+              isEncryptedLinkVerified,
+              isClipboardSyncEnabled else {
+            stopClipboardPolling()
+            return
+        }
+        guard clipboardPollTask == nil else { return }
+        lastPasteboardChangeCount = NSPasteboard.general.changeCount
+        clipboardPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { break }
+                guard self.isBluetoothPoweredOn,
+                      self.centralManager.state == .poweredOn,
+                      self.isConnected,
+                      self.isEncryptedLinkVerified,
+                      self.isClipboardSyncEnabled else {
+                    break
+                }
+                self.pollPasteboardChange()
+            }
+            self?.clipboardPollTask = nil
+        }
+    }
+
+    private func stopClipboardPolling() {
+        clipboardPollTask?.cancel()
+        clipboardPollTask = nil
+    }
+
+    private func pollPasteboardChange() {
+        let pasteboard = NSPasteboard.general
+        let currentCount = pasteboard.changeCount
+        guard currentCount != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = currentCount
+
+        guard let rawText = pasteboard.string(forType: .string), !rawText.isEmpty else { return }
+        guard let cappedText = clipboardTracker.prepareOutgoing(rawText) else { return }
+        guard let payload = try? jsonEncoder.encode(BSyncClipboardPayload(text: cappedText)) else { return }
+        enqueueCommandPayload(payload)
     }
 
     private func resetConnectionState(clearPeripheral: Bool = true) {
@@ -156,10 +260,14 @@ final class BSyncBleManager: NSObject, ObservableObject {
         serviceDiscoveryRetryCount = 0
         healthCheckTask?.cancel()
         healthCheckTask = nil
+        stopClipboardPolling()
         notifyRetryTask?.cancel()
         notifyRetryTask = nil
         ringingFeedbackTask?.cancel()
         ringingFeedbackTask = nil
+        writeQueue.removeAll()
+        isWriteInFlight = false
+        clipboardTracker.reset()
         isConnected = false
         isEncryptedLinkVerified = false
         phoneBatteryLevel = nil
@@ -596,6 +704,7 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 self.centralManager.stopScan()
                 self.refreshDiscoveredList()
                 self.startHealthCheckLoop()
+                self.startClipboardPollingIfNeeded()
             } else {
                 self.resetConnectionState(clearPeripheral: false)
                 self.status = .disconnectedScanning
@@ -632,6 +741,19 @@ extension BSyncBleManager: CBPeripheralDelegate {
             case .battery(let battery):
                 self.phoneBatteryLevel = min(max(battery.level, 0), 100)
                 self.isPhoneCharging = battery.charging
+            case .clipboard(let clipboard):
+                guard self.isClipboardSyncEnabled,
+                      self.isBluetoothPoweredOn,
+                      self.isConnected else {
+                    return
+                }
+                guard let acceptedText = self.clipboardTracker.acceptIncoming(clipboard.text) else {
+                    return
+                }
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(acceptedText, forType: .string)
+                self.lastPasteboardChangeCount = pasteboard.changeCount
             }
         }
     }
@@ -641,9 +763,16 @@ extension BSyncBleManager: CBPeripheralDelegate {
         didWriteValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard let errMessage = error?.localizedDescription else { return }
+        let errMessage = error?.localizedDescription
         Task { @MainActor [weak self] in
-            self?.lastConnectionError = errMessage
+            guard let self else { return }
+            self.isWriteInFlight = false
+            if let errMessage {
+                self.lastConnectionError = errMessage
+                self.writeQueue.removeAll()
+            } else {
+                self.dispatchNextWrite()
+            }
         }
     }
 

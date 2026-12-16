@@ -9,4 +9,5 @@
     <string name="ringing_notification_title">BSync Ringing Phone</string>
     <string name="ringing_notification_text">Alarm triggered from your Mac</string>
     <string name="action_stop_ringing">Stop Ringing</string>
+    <string name="share_to_mac_label">Send to Mac</string>
 </resources>

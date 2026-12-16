@@ -56,6 +56,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.SendToMacActivity"
+            android:exported="true"
+            android:label="@string/share_to_mac_label"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".service.BSyncForegroundService"
             android:exported="false"

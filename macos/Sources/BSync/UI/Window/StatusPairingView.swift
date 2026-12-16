@@ -10,6 +10,7 @@ struct StatusPairingView: View {
 
     @AppStorage("showNotifications") private var showNotifications: Bool = true
     @AppStorage("showCalls") private var showCalls: Bool = true
+    @AppStorage("clipboardSyncEnabled") private var clipboardSyncEnabled: Bool = true
 
     private let mutedGray = Color(red: 0.557, green: 0.557, blue: 0.576) // #8E8E93
     private let cardBorder = Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
@@ -36,12 +37,16 @@ struct StatusPairingView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             loginItemManager.refreshStatus()
+            bleManager.setClipboardSyncEnabled(clipboardSyncEnabled)
         }
         .onChange(of: showNotifications) { _, enabled in
             onShowNotificationsChanged(enabled)
         }
         .onChange(of: showCalls) { _, enabled in
             onShowCallsChanged(enabled)
+        }
+        .onChange(of: clipboardSyncEnabled) { _, enabled in
+            bleManager.setClipboardSyncEnabled(enabled)
         }
     }
 
@@ -219,6 +224,16 @@ struct StatusPairingView: View {
                     title: "Call Display",
                     subtitle: "Show Dynamic Island pill for incoming calls",
                     isOn: $showCalls
+                )
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 1)
+
+                displayToggleRow(
+                    title: "Clipboard Sync",
+                    subtitle: "Sync plain text clipboards with your phone",
+                    isOn: $clipboardSyncEnabled
                 )
             }
             .background(Color.black)

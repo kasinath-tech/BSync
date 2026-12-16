@@ -9,4 +9,5 @@ public enum BSyncProtocol {
     public static let protocolVersion: UInt8 = 0x01
     public static let headerSize = 6
     public static let chunkTimeoutSeconds: TimeInterval = 5.0
+    public static let maxClipboardBytes = 8192
 }

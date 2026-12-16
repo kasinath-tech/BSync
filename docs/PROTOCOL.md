@@ -14,7 +14,7 @@ BSync uses a **strict one-way push** transport over Bluetooth Low Energy (BLE) w
 | **Local Advertising Name** | — | `"BSync"` |
 | **BSync Primary Service** | `B57C0001-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Advertised in primary BLE advertising payload |
 | **Event Push Characteristic** | `B57C0002-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Properties: `NOTIFY \| READ`; Permissions: `READ_ENCRYPTED_MITM \| WRITE_ENCRYPTED_MITM` |
-| **Command Write Characteristic** | `B57C0003-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Properties: `WRITE`; Permissions: `WRITE_ENCRYPTED_MITM` (accepts `{"command":"ring"}` from bonded Mac) |
+| **Command Write Characteristic** | `B57C0003-9A4E-4D1B-8E3A-1C2D3E4F5A6B` | Properties: `WRITE`; Permissions: `WRITE_ENCRYPTED_MITM` (accepts `{"command":"ring"}` or `{"type":"clipboard","text":"..."}` raw or 6-byte framed from bonded Mac) |
 | **CCCD Descriptor** | `00002902-0000-1000-8000-00805f9b34fb` | Permissions: `READ_ENCRYPTED_MITM \| WRITE_ENCRYPTED_MITM` (enforces OS-level MITM encrypted BLE bonding) |
 
 ### Advertising & Discovery Strategy
@@ -105,3 +105,4 @@ Every reassembled message is a single JSON object with the following fields:
 - `"call"`: Triggered on Android `CALL_STATE_RINGING`. Displays the top-center Dynamic Island incoming call pill on macOS.
 - `"call_ended"`: Triggered on Android when transitioning from ringing to `CALL_STATE_OFFHOOK` or `CALL_STATE_IDLE`. Immediately dismisses the active incoming call pill on macOS.
 - `"battery"`: Sent with `{"type":"battery","level":<Int>,"charging":<Bool>}` on battery change and immediately upon Mac subscription. Updates the live phone battery indicator in the macOS window.
+- `"clipboard"`: Bidirectional plain-text clipboard sync (`{"type":"clipboard","text":"..."}`, UTF-8 capped at 8 KB, SHA-256 deduplicated to prevent sync loops). Sent from Android over the Event Push characteristic and from macOS over the Command Write characteristic.

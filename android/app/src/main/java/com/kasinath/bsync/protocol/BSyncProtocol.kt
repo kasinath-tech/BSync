@@ -15,4 +15,6 @@ object BSyncProtocol {
     const val ATT_OVERHEAD = 3
     const val DEFAULT_MTU = 23
     const val MAX_MTU = 512
+    const val CHUNK_TIMEOUT_MS = 5_000L
+    const val MAX_CLIPBOARD_BYTES = 8192
 }

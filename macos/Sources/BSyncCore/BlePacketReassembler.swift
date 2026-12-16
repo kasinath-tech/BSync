@@ -30,16 +30,21 @@ public final class BlePacketReassembler: @unchecked Sendable {
     /// Ingests a raw BLE characteristic notification packet and decodes either an event or battery status message.
     public func ingestMessage(_ data: Data, now: Date = Date()) -> BSyncMessage? {
         guard let completePayload = ingestPayload(data, now: now) else { return nil }
-        if let envelope = try? decoder.decode(MessageTypeEnvelope.self, from: completePayload),
-           envelope.type == "battery",
-           let battery = try? decoder.decode(BSyncBatteryStatus.self, from: completePayload) {
-            return .battery(
-                BSyncBatteryStatus(
-                    type: battery.type,
-                    level: min(max(battery.level, 0), 100),
-                    charging: battery.charging
+        if let envelope = try? decoder.decode(MessageTypeEnvelope.self, from: completePayload) {
+            if envelope.type == "battery",
+               let battery = try? decoder.decode(BSyncBatteryStatus.self, from: completePayload) {
+                return .battery(
+                    BSyncBatteryStatus(
+                        type: battery.type,
+                        level: min(max(battery.level, 0), 100),
+                        charging: battery.charging
+                    )
                 )
-            )
+            }
+            if envelope.type == "clipboard",
+               let clipboard = try? decoder.decode(BSyncClipboardPayload.self, from: completePayload) {
+                return .clipboard(clipboard)
+            }
         }
         if let event = try? decoder.decode(BSyncEvent.self, from: completePayload) {
             return .event(event)

@@ -9,6 +9,8 @@ import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -31,6 +33,7 @@ import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ble.BleStatusSnapshot
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.protocol.BSyncBatteryPayload
+import com.kasinath.bsync.protocol.ClipboardSyncTracker
 import com.kasinath.bsync.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +59,16 @@ class BSyncForegroundService : Service() {
 
         private val _isRinging = MutableStateFlow(false)
         val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
+
+        val clipboardTracker = ClipboardSyncTracker()
+
+        enum class ClipboardSendResult {
+            SENT,
+            EMPTY,
+            BLUETOOTH_OFF,
+            NOT_CONNECTED,
+            SKIPPED_DUPLICATE
+        }
 
         @Volatile
         private var activeInstance: BSyncForegroundService? = null
@@ -108,6 +121,23 @@ class BSyncForegroundService : Service() {
             } else {
                 _isRinging.value = false
             }
+        }
+
+        fun sendClipboardText(
+            context: Context,
+            text: String,
+            force: Boolean = false
+        ): ClipboardSendResult {
+            if (!isBluetoothAvailable(context)) return ClipboardSendResult.BLUETOOTH_OFF
+            val instance = activeInstance ?: return ClipboardSendResult.NOT_CONNECTED
+            if (instance.bleGattServer.status.value.status != BleServerStatus.CONNECTED) {
+                return ClipboardSendResult.NOT_CONNECTED
+            }
+            if (text.isEmpty()) return ClipboardSendResult.EMPTY
+            val capped = clipboardTracker.prepareOutgoing(text, force = force)
+                ?: return ClipboardSendResult.SKIPPED_DUPLICATE
+            instance.bleGattServer.enqueueClipboardText(capped)
+            return ClipboardSendResult.SENT
         }
 
         fun hasRequiredBluetoothPermissions(context: Context): Boolean {
@@ -181,6 +211,9 @@ class BSyncForegroundService : Service() {
             }
             onRingCommandReceived = {
                 startRinging()
+            }
+            onClipboardTextReceived = { text ->
+                handleIncomingClipboard(text)
             }
             onBluetoothStateChanged = { isOn ->
                 if (isOn) {
@@ -434,6 +467,18 @@ class BSyncForegroundService : Service() {
         registerBatteryReceiver()
         callStateMonitor.start()
         updateNotification()
+    }
+
+    private fun handleIncomingClipboard(text: String) {
+        if (!BSyncPreferences.isSyncEnabled(this)) return
+        if (!BSyncPreferences.isClipboardSyncEnabled(this)) return
+        if (!isBluetoothAvailable(this)) return
+
+        val accepted = clipboardTracker.acceptIncoming(text) ?: return
+        val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        runCatching {
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("BSync", accepted))
+        }
     }
 
     private fun updateNotification() {
