@@ -13,6 +13,7 @@ import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ble.BleStatusSnapshot
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.service.BSyncForegroundService
+import com.kasinath.bsync.service.ClipboardSendResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,11 +155,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val feedback = when (
             BSyncForegroundService.sendClipboardText(getApplication(), text.orEmpty(), force = true)
         ) {
-            BSyncForegroundService.ClipboardSendResult.SENT -> "Sent to Mac"
-            BSyncForegroundService.ClipboardSendResult.EMPTY -> "Clipboard empty"
-            BSyncForegroundService.ClipboardSendResult.BLUETOOTH_OFF -> "Bluetooth Off"
-            BSyncForegroundService.ClipboardSendResult.NOT_CONNECTED -> "Mac not connected"
-            BSyncForegroundService.ClipboardSendResult.SKIPPED_DUPLICATE -> "Already synced"
+            ClipboardSendResult.SENT -> "Sent to Mac"
+            ClipboardSendResult.EMPTY -> "Clipboard empty"
+            ClipboardSendResult.BLUETOOTH_OFF -> "Bluetooth Off"
+            ClipboardSendResult.NOT_CONNECTED -> "Mac not connected"
+            ClipboardSendResult.SKIPPED_DUPLICATE -> "Already synced"
         }
         _uiState.update { it.copy(clipboardSendFeedback = feedback) }
         feedbackJob?.cancel()

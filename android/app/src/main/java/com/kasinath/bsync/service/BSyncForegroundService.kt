@@ -45,6 +45,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+enum class ClipboardSendResult {
+    SENT,
+    EMPTY,
+    BLUETOOTH_OFF,
+    NOT_CONNECTED,
+    SKIPPED_DUPLICATE
+}
+
 class BSyncForegroundService : Service() {
 
     companion object {
@@ -61,14 +69,6 @@ class BSyncForegroundService : Service() {
         val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
 
         val clipboardTracker = ClipboardSyncTracker()
-
-        enum class ClipboardSendResult {
-            SENT,
-            EMPTY,
-            BLUETOOTH_OFF,
-            NOT_CONNECTED,
-            SKIPPED_DUPLICATE
-        }
 
         @Volatile
         private var activeInstance: BSyncForegroundService? = null

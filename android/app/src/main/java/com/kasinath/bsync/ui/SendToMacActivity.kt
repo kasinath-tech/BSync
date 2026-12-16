@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import com.kasinath.bsync.service.BSyncForegroundService
+import com.kasinath.bsync.service.ClipboardSendResult
 
 class SendToMacActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -15,11 +16,11 @@ class SendToMacActivity : Activity() {
             "No text selected to send"
         } else {
             when (BSyncForegroundService.sendClipboardText(this, sharedText, force = true)) {
-                BSyncForegroundService.ClipboardSendResult.SENT -> "Sent to Mac"
-                BSyncForegroundService.ClipboardSendResult.BLUETOOTH_OFF -> "Bluetooth is off — paused"
-                BSyncForegroundService.ClipboardSendResult.NOT_CONNECTED -> "Mac is not connected"
-                BSyncForegroundService.ClipboardSendResult.EMPTY -> "No text selected to send"
-                BSyncForegroundService.ClipboardSendResult.SKIPPED_DUPLICATE -> "Already synced"
+                ClipboardSendResult.SENT -> "Sent to Mac"
+                ClipboardSendResult.BLUETOOTH_OFF -> "Bluetooth is off — paused"
+                ClipboardSendResult.NOT_CONNECTED -> "Mac is not connected"
+                ClipboardSendResult.EMPTY -> "No text selected to send"
+                ClipboardSendResult.SKIPPED_DUPLICATE -> "Already synced"
             }
         }
 
