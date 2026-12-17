@@ -35,12 +35,6 @@ object ClipboardSyncHelper {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun isOtpCode(text: String): Boolean {
-        val trimmed = text.trim()
-        if (trimmed.length !in 4..8) return false
-        return trimmed.all { it in '0'..'9' }
-    }
-
     fun compressZlib(data: ByteArray): ByteArray? {
         if (data.isEmpty()) return null
         val deflater = Deflater()
@@ -129,23 +123,6 @@ class ClipboardSyncTracker {
                 lastSentHash = null
             }
             return capped
-        }
-    }
-
-    fun matchesLastReceivedHash(hash: String): Boolean {
-        synchronized(lock) {
-            return lastReceivedHash == hash
-        }
-    }
-
-    fun clearIfMatching(hash: String) {
-        synchronized(lock) {
-            if (lastSentHash == hash) {
-                lastSentHash = null
-            }
-            if (lastReceivedHash == hash) {
-                lastReceivedHash = null
-            }
         }
     }
 

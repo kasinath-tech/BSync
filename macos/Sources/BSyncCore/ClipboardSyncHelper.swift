@@ -28,12 +28,6 @@ public enum ClipboardSyncHelper {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    public static func isOtpCode(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (4...8).contains(trimmed.count) else { return false }
-        return trimmed.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
-    }
-
     /// Compresses `data` into RFC 1950 zlib framing (`0x78 0x9C` + raw DEFLATE + big-endian Adler-32).
     public static func compressZlib(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
@@ -169,17 +163,6 @@ public final class ClipboardSyncTracker: @unchecked Sendable {
                 lastSentHash = nil
             }
             return capped
-        }
-    }
-
-    public func clearIfMatching(hash: String) {
-        lock.withLock {
-            if lastSentHash == hash {
-                lastSentHash = nil
-            }
-            if lastReceivedHash == hash {
-                lastReceivedHash = nil
-            }
         }
     }
 

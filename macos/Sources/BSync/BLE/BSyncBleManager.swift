@@ -21,7 +21,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
     @Published private(set) var isPhoneCharging: Bool = false
     @Published private(set) var isRingingFeedback: Bool = false
     @Published private(set) var isClipboardSyncEnabled: Bool
-    @Published private(set) var isAutoClearOtpEnabled: Bool
 
     var onEventReceived: ((BSyncEvent) -> Void)?
     var onBluetoothDisabled: (() -> Void)?
@@ -29,7 +28,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
     private static let clipboardSyncDefaultsKey = "clipboardSyncEnabled"
-    private static let autoClearOtpDefaultsKey = "autoClearOtpEnabled"
 
     private nonisolated let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
     private nonisolated let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
@@ -51,7 +49,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var healthCheckTask: Task<Void, Never>?
     private var clipboardPollTask: Task<Void, Never>?
     private var clipboardDebounceTask: Task<Void, Never>?
-    private var otpClearTask: Task<Void, Never>?
     private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
     private var writeQueue: [Data] = []
     private var isWriteInFlight = false
@@ -64,7 +61,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
 
     override init() {
         self.isClipboardSyncEnabled = UserDefaults.standard.object(forKey: Self.clipboardSyncDefaultsKey) as? Bool ?? true
-        self.isAutoClearOtpEnabled = UserDefaults.standard.object(forKey: Self.autoClearOtpDefaultsKey) as? Bool ?? true
         super.init()
 
         if let savedUUID = UserDefaults.standard.string(forKey: Self.pairedUUIDDefaultsKey),
@@ -95,7 +91,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
         healthCheckTask?.cancel()
         clipboardPollTask?.cancel()
         clipboardDebounceTask?.cancel()
-        otpClearTask?.cancel()
         notifyRetryTask?.cancel()
         reconnectTask?.cancel()
         wakeRecoveryTask?.cancel()
@@ -158,15 +153,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
         } else {
             stopClipboardPolling()
             clipboardTracker.reset()
-        }
-    }
-
-    func setAutoClearOtpEnabled(_ enabled: Bool) {
-        isAutoClearOtpEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.autoClearOtpDefaultsKey)
-        if !enabled {
-            otpClearTask?.cancel()
-            otpClearTask = nil
         }
     }
 
@@ -289,26 +275,6 @@ final class BSyncBleManager: NSObject, ObservableObject {
             let encodedPayload = BSyncClipboardPayload.encoded(for: cappedText)
             guard let payload = try? self.jsonEncoder.encode(encodedPayload) else { return }
             self.enqueueCommandPayload(payload)
-        }
-    }
-
-    private func scheduleOtpAutoClearIfNeeded(for text: String) {
-        otpClearTask?.cancel()
-        otpClearTask = nil
-        guard isAutoClearOtpEnabled, ClipboardSyncHelper.isOtpCode(text) else {
-            return
-        }
-        let expectedHash = ClipboardSyncHelper.sha256Hex(text)
-        otpClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(60))
-            guard let self, !Task.isCancelled else { return }
-            let pasteboard = NSPasteboard.general
-            guard let currentText = pasteboard.string(forType: .string) else { return }
-            let currentHash = ClipboardSyncHelper.sha256Hex(ClipboardSyncHelper.capUtf8(currentText))
-            guard currentHash == expectedHash else { return }
-            pasteboard.clearContents()
-            self.lastPasteboardChangeCount = pasteboard.changeCount
-            self.clipboardTracker.clearIfMatching(hash: expectedHash)
         }
     }
 
@@ -866,7 +832,6 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 pasteboard.clearContents()
                 pasteboard.setString(acceptedText, forType: .string)
                 self.lastPasteboardChangeCount = pasteboard.changeCount
-                self.scheduleOtpAutoClearIfNeeded(for: acceptedText)
             }
         }
     }

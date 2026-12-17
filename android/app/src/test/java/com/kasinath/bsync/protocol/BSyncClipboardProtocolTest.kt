@@ -56,17 +56,6 @@ class BSyncClipboardProtocolTest {
     }
 
     @Test
-    fun otpPatternDetectsFourToEightDigitCodesOnly() {
-        assertTrue(ClipboardSyncHelper.isOtpCode("4829"))
-        assertTrue(ClipboardSyncHelper.isOtpCode(" 482910 \n"))
-        assertTrue(ClipboardSyncHelper.isOtpCode("12345678"))
-        assertFalse(ClipboardSyncHelper.isOtpCode("123"))
-        assertFalse(ClipboardSyncHelper.isOtpCode("123456789"))
-        assertFalse(ClipboardSyncHelper.isOtpCode("48a910"))
-        assertFalse(ClipboardSyncHelper.isOtpCode(""))
-    }
-
-    @Test
     fun clipboardTrackerPreventsPingPongLoops() {
         val tracker = ClipboardSyncTracker()
 

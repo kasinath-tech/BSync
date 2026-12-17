@@ -11,7 +11,6 @@ struct StatusPairingView: View {
     @AppStorage("showNotifications") private var showNotifications: Bool = true
     @AppStorage("showCalls") private var showCalls: Bool = true
     @AppStorage("clipboardSyncEnabled") private var clipboardSyncEnabled: Bool = true
-    @AppStorage("autoClearOtpEnabled") private var autoClearOtpEnabled: Bool = true
 
     private let mutedGray = Color(red: 0.557, green: 0.557, blue: 0.576) // #8E8E93
     private let cardBorder = Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
@@ -39,7 +38,6 @@ struct StatusPairingView: View {
         .onAppear {
             loginItemManager.refreshStatus()
             bleManager.setClipboardSyncEnabled(clipboardSyncEnabled)
-            bleManager.setAutoClearOtpEnabled(autoClearOtpEnabled)
         }
         .onChange(of: showNotifications) { _, enabled in
             onShowNotificationsChanged(enabled)
@@ -49,9 +47,6 @@ struct StatusPairingView: View {
         }
         .onChange(of: clipboardSyncEnabled) { _, enabled in
             bleManager.setClipboardSyncEnabled(enabled)
-        }
-        .onChange(of: autoClearOtpEnabled) { _, enabled in
-            bleManager.setAutoClearOtpEnabled(enabled)
         }
     }
 
@@ -239,16 +234,6 @@ struct StatusPairingView: View {
                     title: "Clipboard Sync",
                     subtitle: "Sync plain text clipboards with your phone",
                     isOn: $clipboardSyncEnabled
-                )
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 1)
-
-                displayToggleRow(
-                    title: "Auto-Clear OTP Clips (60s)",
-                    subtitle: "Clears synced 4–8 digit codes after 60 seconds",
-                    isOn: $autoClearOtpEnabled
                 )
             }
             .background(Color.black)

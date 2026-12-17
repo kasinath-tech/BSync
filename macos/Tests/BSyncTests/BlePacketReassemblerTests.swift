@@ -148,8 +148,8 @@ struct BlePacketReassemblerTests {
         #expect(tracker.prepareOutgoing("hello") == "hello")
     }
 
-    @Test("Clipboard zlib compression above 256B, RFC 1950 interop, and OTP detection")
-    func clipboardZlibCompressionAndOtpDetection() throws {
+    @Test("Clipboard zlib compression above 256B and RFC 1950 interop")
+    func clipboardZlibCompressionAndInterop() throws {
         let shortText = "Short clip"
         let shortPayload = BSyncClipboardPayload.encoded(for: shortText)
         #expect(shortPayload.compressed == nil)
@@ -174,14 +174,6 @@ struct BlePacketReassemblerTests {
             decoded = reassembler.ingestMessage(p)
         }
         #expect(decoded == .clipboard(BSyncClipboardPayload(text: longText)))
-
-        // OTP code pattern matching (4-8 digits, trimmed).
-        #expect(ClipboardSyncHelper.isOtpCode("4829") == true)
-        #expect(ClipboardSyncHelper.isOtpCode(" 482910\n") == true)
-        #expect(ClipboardSyncHelper.isOtpCode("12345678") == true)
-        #expect(ClipboardSyncHelper.isOtpCode("123") == false)
-        #expect(ClipboardSyncHelper.isOtpCode("123456789") == false)
-        #expect(ClipboardSyncHelper.isOtpCode("48a910") == false)
     }
 
     private func makePackets(for event: BSyncEvent, messageId: UInt8, maxBodyBytes: Int) throws -> [Data] {
