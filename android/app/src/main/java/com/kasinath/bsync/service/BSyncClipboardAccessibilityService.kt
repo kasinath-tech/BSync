@@ -4,46 +4,53 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.data.BSyncPreferences
+import com.kasinath.bsync.ui.ClipboardReaderActivity
 
 class BSyncClipboardAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var clipboardManager: ClipboardManager? = null
-    private var windowManager: WindowManager? = null
     private var isListenerRegistered = false
 
-    @Volatile
-    private var pendingClipCapture = false
-    private var activeOverlayView: View? = null
+    private var lastClipTriggerElapsedMs: Long = 0L
+    private var lastEventTriggerElapsedMs: Long = 0L
+    private var hadActiveSelection: Boolean = false
 
-    private val overlayTimeoutRunnable = Runnable {
-        finishOverlayCapture()
+    private val delayedEventTriggerRunnable = Runnable {
+        if (!shouldCaptureClipboard()) return@Runnable
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEventTriggerElapsedMs < DEBOUNCE_MS) return@Runnable
+        if (now - lastClipTriggerElapsedMs < DEBOUNCE_MS) return@Runnable
+        lastEventTriggerElapsedMs = now
+        captureOrLaunchReader()
     }
 
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (!shouldCaptureClipboard()) {
-            pendingClipCapture = false
+        if (!shouldCaptureClipboard()) return@OnPrimaryClipChangedListener
+        mainHandler.removeCallbacks(delayedEventTriggerRunnable)
+
+        val directText = readPrimaryClipboardText()
+        if (!directText.isNullOrBlank()) {
+            BSyncForegroundService.sendClipboardText(applicationContext, directText, force = false)
             return@OnPrimaryClipChangedListener
         }
-        pendingClipCapture = true
-        captureClipboard()
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastClipTriggerElapsedMs < DEBOUNCE_MS) return@OnPrimaryClipChangedListener
+        lastClipTriggerElapsedMs = now
+        launchClipboardReader()
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-
-        val manager = clipboardManager
+        val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboardManager = manager
         if (manager != null && !isListenerRegistered) {
             manager.addPrimaryClipChangedListener(primaryClipListener)
             isListenerRegistered = true
@@ -54,14 +61,23 @@ class BSyncClipboardAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val type = event?.eventType ?: return
-        if (type != AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED &&
-            type != AccessibilityEvent.TYPE_VIEW_CLICKED
-        ) {
-            return
-        }
-        if (pendingClipCapture && shouldCaptureClipboard()) {
-            captureClipboard()
+        if (event == null || !shouldCaptureClipboard()) return
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                if (isCopyActionEvent(event)) {
+                    scheduleDelayedEventTrigger()
+                }
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                val isCursorOnlyMove =
+                    event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex == event.toIndex
+                if (!isCursorOnlyMove || hadActiveSelection) {
+                    hadActiveSelection =
+                        event.fromIndex >= 0 && event.toIndex >= 0 && event.fromIndex != event.toIndex
+                    scheduleDelayedEventTrigger()
+                }
+            }
         }
     }
 
@@ -88,125 +104,54 @@ class BSyncClipboardAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private fun captureClipboard() {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { captureClipboard() }
-            return
+    private fun isCopyActionEvent(event: AccessibilityEvent): Boolean {
+        if (event.contentDescription?.toString()?.contains("copy", ignoreCase = true) == true) {
+            return true
         }
-        if (!shouldCaptureClipboard()) {
-            pendingClipCapture = false
-            return
-        }
+        return event.text.any { it?.toString()?.contains("copy", ignoreCase = true) == true }
+    }
 
+    private fun scheduleDelayedEventTrigger() {
+        mainHandler.removeCallbacks(delayedEventTriggerRunnable)
+        mainHandler.postDelayed(delayedEventTriggerRunnable, EVENT_TRIGGER_DELAY_MS)
+    }
+
+    private fun captureOrLaunchReader() {
         val directText = readPrimaryClipboardText()
-        if (!directText.isNullOrEmpty()) {
-            pendingClipCapture = false
+        if (!directText.isNullOrBlank()) {
             BSyncForegroundService.sendClipboardText(applicationContext, directText, force = false)
             return
         }
-
-        attachFocusOverlayForClipboardRead()
+        launchClipboardReader()
     }
 
-    private fun attachFocusOverlayForClipboardRead() {
-        val wm = windowManager ?: return
-        if (activeOverlayView != null) return
-
-        val overlayView = FocusCaptureView(this) {
-            if (activeOverlayView != null) {
-                finishOverlayCapture()
-            }
-        }
-
-        val params = WindowManager.LayoutParams(
-            1,
-            1,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 0
-            y = 0
-        }
-
-        val added = runCatching {
-            wm.addView(overlayView, params)
-            overlayView.requestFocus()
-            true
-        }.getOrDefault(false)
-
-        if (!added) {
-            return
-        }
-
-        activeOverlayView = overlayView
-        mainHandler.removeCallbacks(overlayTimeoutRunnable)
-        mainHandler.postDelayed(overlayTimeoutRunnable, OVERLAY_TIMEOUT_MS)
-    }
-
-    private fun finishOverlayCapture() {
-        mainHandler.removeCallbacks(overlayTimeoutRunnable)
-        val overlay = activeOverlayView ?: return
-        overlay.post {
-            val text = readPrimaryClipboardText()
-            removeOverlayImmediate(overlay)
-            pendingClipCapture = false
-            if (!text.isNullOrEmpty() && shouldCaptureClipboard()) {
-                BSyncForegroundService.sendClipboardText(applicationContext, text, force = false)
-            }
-        }
-    }
-
-    private fun removeOverlayImmediate(overlay: View? = activeOverlayView) {
-        mainHandler.removeCallbacks(overlayTimeoutRunnable)
-        if (overlay != null) {
-            runCatching { windowManager?.removeViewImmediate(overlay) }
-        }
-        if (activeOverlayView === overlay) {
-            activeOverlayView = null
-        }
+    private fun launchClipboardReader() {
+        val intent = Intent(this, ClipboardReaderActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+        )
+        runCatching { startActivity(intent) }
     }
 
     private fun readPrimaryClipboardText(): String? {
         val manager = clipboardManager ?: return null
         val clip = runCatching { manager.primaryClip }.getOrNull() ?: return null
         if (clip.itemCount == 0) return null
-        return clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotEmpty() }
+        return clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
     }
 
     private fun cleanup() {
-        pendingClipCapture = false
-        removeOverlayImmediate()
+        mainHandler.removeCallbacks(delayedEventTriggerRunnable)
+        hadActiveSelection = false
         if (isListenerRegistered) {
             runCatching { clipboardManager?.removePrimaryClipChangedListener(primaryClipListener) }
             isListenerRegistered = false
         }
     }
 
-    private class FocusCaptureView(
-        context: Context,
-        private val onFocusGained: () -> Unit
-    ) : View(context) {
-        private var triggered = false
-
-        init {
-            alpha = 0f
-            isFocusable = true
-            isFocusableInTouchMode = true
-        }
-
-        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
-            super.onWindowFocusChanged(hasWindowFocus)
-            if (hasWindowFocus && !triggered) {
-                triggered = true
-                onFocusGained()
-            }
-        }
-    }
-
     companion object {
-        private const val OVERLAY_TIMEOUT_MS = 80L
+        private const val DEBOUNCE_MS = 500L
+        private const val EVENT_TRIGGER_DELAY_MS = 150L
     }
 }
