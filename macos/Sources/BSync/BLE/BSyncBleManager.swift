@@ -21,6 +21,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     @Published private(set) var isPhoneCharging: Bool = false
     @Published private(set) var isRingingFeedback: Bool = false
     @Published private(set) var isClipboardSyncEnabled: Bool
+    @Published private(set) var isAutoClearOtpEnabled: Bool
 
     var onEventReceived: ((BSyncEvent) -> Void)?
     var onBluetoothDisabled: (() -> Void)?
@@ -28,6 +29,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private static let pairedUUIDDefaultsKey = "com.kasinath.bsync.pairedPeripheralUUID"
     private static let pairedNameDefaultsKey = "com.kasinath.bsync.pairedPeripheralName"
     private static let clipboardSyncDefaultsKey = "clipboardSyncEnabled"
+    private static let autoClearOtpDefaultsKey = "autoClearOtpEnabled"
 
     private nonisolated let serviceUUID = CBUUID(string: BSyncProtocol.serviceUUIDString)
     private nonisolated let eventCharUUID = CBUUID(string: BSyncProtocol.eventCharacteristicUUIDString)
@@ -48,16 +50,21 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private var serviceDiscoveryRetryTask: Task<Void, Never>?
     private var healthCheckTask: Task<Void, Never>?
     private var clipboardPollTask: Task<Void, Never>?
+    private var clipboardDebounceTask: Task<Void, Never>?
+    private var otpClearTask: Task<Void, Never>?
     private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
     private var writeQueue: [Data] = []
     private var isWriteInFlight = false
     private var notifyRetryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var wakeRecoveryTask: Task<Void, Never>?
+    private var wakeProbeTask: Task<Void, Never>?
     private var ringingFeedbackTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
 
     override init() {
         self.isClipboardSyncEnabled = UserDefaults.standard.object(forKey: Self.clipboardSyncDefaultsKey) as? Bool ?? true
+        self.isAutoClearOtpEnabled = UserDefaults.standard.object(forKey: Self.autoClearOtpDefaultsKey) as? Bool ?? true
         super.init()
 
         if let savedUUID = UserDefaults.standard.string(forKey: Self.pairedUUIDDefaultsKey),
@@ -78,7 +85,7 @@ final class BSyncBleManager: NSObject, ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.attemptScanAndReconnect()
+                self?.handleSystemWake()
             }
         }
     }
@@ -87,8 +94,12 @@ final class BSyncBleManager: NSObject, ObservableObject {
         serviceDiscoveryRetryTask?.cancel()
         healthCheckTask?.cancel()
         clipboardPollTask?.cancel()
+        clipboardDebounceTask?.cancel()
+        otpClearTask?.cancel()
         notifyRetryTask?.cancel()
         reconnectTask?.cancel()
+        wakeRecoveryTask?.cancel()
+        wakeProbeTask?.cancel()
         ringingFeedbackTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
@@ -147,6 +158,15 @@ final class BSyncBleManager: NSObject, ObservableObject {
         } else {
             stopClipboardPolling()
             clipboardTracker.reset()
+        }
+    }
+
+    func setAutoClearOtpEnabled(_ enabled: Bool) {
+        isAutoClearOtpEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoClearOtpDefaultsKey)
+        if !enabled {
+            otpClearTask?.cancel()
+            otpClearTask = nil
         }
     }
 
@@ -240,6 +260,8 @@ final class BSyncBleManager: NSObject, ObservableObject {
     private func stopClipboardPolling() {
         clipboardPollTask?.cancel()
         clipboardPollTask = nil
+        clipboardDebounceTask?.cancel()
+        clipboardDebounceTask = nil
     }
 
     private func pollPasteboardChange() {
@@ -248,10 +270,46 @@ final class BSyncBleManager: NSObject, ObservableObject {
         guard currentCount != lastPasteboardChangeCount else { return }
         lastPasteboardChangeCount = currentCount
 
-        guard let rawText = pasteboard.string(forType: .string), !rawText.isEmpty else { return }
-        guard let cappedText = clipboardTracker.prepareOutgoing(rawText) else { return }
-        guard let payload = try? jsonEncoder.encode(BSyncClipboardPayload(text: cappedText)) else { return }
-        enqueueCommandPayload(payload)
+        clipboardDebounceTask?.cancel()
+        clipboardDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            guard self.isBluetoothPoweredOn,
+                  self.centralManager.state == .poweredOn,
+                  self.isConnected,
+                  self.isEncryptedLinkVerified,
+                  self.isClipboardSyncEnabled else {
+                return
+            }
+
+            let latestPasteboard = NSPasteboard.general
+            self.lastPasteboardChangeCount = latestPasteboard.changeCount
+            guard let rawText = latestPasteboard.string(forType: .string), !rawText.isEmpty else { return }
+            guard let cappedText = self.clipboardTracker.prepareOutgoing(rawText) else { return }
+            let encodedPayload = BSyncClipboardPayload.encoded(for: cappedText)
+            guard let payload = try? self.jsonEncoder.encode(encodedPayload) else { return }
+            self.enqueueCommandPayload(payload)
+        }
+    }
+
+    private func scheduleOtpAutoClearIfNeeded(for text: String) {
+        otpClearTask?.cancel()
+        otpClearTask = nil
+        guard isAutoClearOtpEnabled, ClipboardSyncHelper.isOtpCode(text) else {
+            return
+        }
+        let expectedHash = ClipboardSyncHelper.sha256Hex(text)
+        otpClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard let self, !Task.isCancelled else { return }
+            let pasteboard = NSPasteboard.general
+            guard let currentText = pasteboard.string(forType: .string) else { return }
+            let currentHash = ClipboardSyncHelper.sha256Hex(ClipboardSyncHelper.capUtf8(currentText))
+            guard currentHash == expectedHash else { return }
+            pasteboard.clearContents()
+            self.lastPasteboardChangeCount = pasteboard.changeCount
+            self.clipboardTracker.clearIfMatching(hash: expectedHash)
+        }
     }
 
     private func resetConnectionState(clearPeripheral: Bool = true) {
@@ -260,6 +318,8 @@ final class BSyncBleManager: NSObject, ObservableObject {
         serviceDiscoveryRetryCount = 0
         healthCheckTask?.cancel()
         healthCheckTask = nil
+        wakeProbeTask?.cancel()
+        wakeProbeTask = nil
         stopClipboardPolling()
         notifyRetryTask?.cancel()
         notifyRetryTask = nil
@@ -342,6 +402,45 @@ final class BSyncBleManager: NSObject, ObservableObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         startReconnectLoopIfNeeded()
+    }
+
+    private func handleSystemWake() {
+        wakeRecoveryTask?.cancel()
+        wakeProbeTask?.cancel()
+        wakeProbeTask = nil
+
+        wakeRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled else { return }
+            guard self.isBluetoothPoweredOn, self.centralManager.state == .poweredOn else { return }
+
+            if self.isConnected, let peripheral = self.activePeripheral {
+                guard peripheral.state == .connected,
+                      let service = peripheral.services?.first(where: { $0.uuid == self.serviceUUID }),
+                      let eventChar = service.characteristics?.first(where: { $0.uuid == self.eventCharUUID }),
+                      eventChar.isNotifying else {
+                    self.handleDeadLinkDetected()
+                    return
+                }
+                self.verifyLinkResponsivenessAfterWake(peripheral: peripheral, characteristic: eventChar)
+            } else {
+                self.attemptScanAndReconnect()
+            }
+        }
+    }
+
+    private func verifyLinkResponsivenessAfterWake(
+        peripheral: CBPeripheral,
+        characteristic: CBCharacteristic
+    ) {
+        wakeProbeTask?.cancel()
+        wakeProbeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3.0))
+            guard let self, !Task.isCancelled else { return }
+            self.wakeProbeTask = nil
+            self.handleDeadLinkDetected()
+        }
+        peripheral.readValue(for: characteristic)
     }
 
     private func startReconnectLoopIfNeeded() {
@@ -720,13 +819,24 @@ extension BSyncBleManager: CBPeripheralDelegate {
         if let nsError = error as NSError? {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                _ = self.scheduleAuthRetryIfNeeded(
+                let wasWakeProbe = self.wakeProbeTask != nil
+                self.wakeProbeTask?.cancel()
+                self.wakeProbeTask = nil
+                if !self.scheduleAuthRetryIfNeeded(
                     peripheral: peripheral,
                     characteristic: characteristic,
                     nsError: nsError
-                )
+                ), wasWakeProbe {
+                    self.handleDeadLinkDetected()
+                }
             }
             return
+        }
+        if characteristic.uuid == eventCharUUID {
+            Task { @MainActor [weak self] in
+                self?.wakeProbeTask?.cancel()
+                self?.wakeProbeTask = nil
+            }
         }
         guard characteristic.uuid == eventCharUUID,
               characteristic.isNotifying,
@@ -750,10 +860,13 @@ extension BSyncBleManager: CBPeripheralDelegate {
                 guard let acceptedText = self.clipboardTracker.acceptIncoming(clipboard.text) else {
                     return
                 }
+                self.clipboardDebounceTask?.cancel()
+                self.clipboardDebounceTask = nil
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
                 pasteboard.setString(acceptedText, forType: .string)
                 self.lastPasteboardChangeCount = pasteboard.changeCount
+                self.scheduleOtpAutoClearIfNeeded(for: acceptedText)
             }
         }
     }

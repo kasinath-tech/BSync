@@ -37,7 +37,7 @@ class BSyncClipboardAccessibilityService : AccessibilityService() {
 
         val directText = readPrimaryClipboardText()
         if (!directText.isNullOrBlank()) {
-            BSyncForegroundService.sendClipboardText(applicationContext, directText, force = false)
+            BSyncForegroundService.sendClipboardTextDebounced(applicationContext, directText)
             return@OnPrimaryClipChangedListener
         }
 
@@ -119,7 +119,7 @@ class BSyncClipboardAccessibilityService : AccessibilityService() {
     private fun captureOrLaunchReader() {
         val directText = readPrimaryClipboardText()
         if (!directText.isNullOrBlank()) {
-            BSyncForegroundService.sendClipboardText(applicationContext, directText, force = false)
+            BSyncForegroundService.sendClipboardTextDebounced(applicationContext, directText)
             return
         }
         launchClipboardReader()

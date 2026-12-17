@@ -148,6 +148,42 @@ struct BlePacketReassemblerTests {
         #expect(tracker.prepareOutgoing("hello") == "hello")
     }
 
+    @Test("Clipboard zlib compression above 256B, RFC 1950 interop, and OTP detection")
+    func clipboardZlibCompressionAndOtpDetection() throws {
+        let shortText = "Short clip"
+        let shortPayload = BSyncClipboardPayload.encoded(for: shortText)
+        #expect(shortPayload.compressed == nil)
+        #expect(shortPayload.decodedText() == shortText)
+
+        let longText = String(repeating: "BSync v2.0.0 compressed clipboard test payload. ", count: 10)
+        #expect(Data(longText.utf8).count == 480)
+
+        let encodedLong = BSyncClipboardPayload.encoded(for: longText)
+        #expect(encodedLong.compressed == true)
+        #expect(encodedLong.decodedText() == longText)
+
+        // Verify RFC 1950 zlib header + Adler-32 compatibility with standard zlib / Java Deflater.
+        let standardZlibBase64 = "eJxzCq7MS1YoM9Iz0DNQSM7PLShKLS5OTVFIzsksSMpPLEpRKEktLlEoSKzMyU9M0VNwGlU/pNQDAPrCp4E="
+        let incomingFromAndroid = BSyncClipboardPayload(text: standardZlibBase64, compressed: true)
+        let packetData = try JSONEncoder().encode(incomingFromAndroid)
+        let chunker = BlePacketChunker()
+        let reassembler = BlePacketReassembler()
+        let packets = chunker.chunk(packetData, maxAttPayload: 500)
+        var decoded: BSyncMessage?
+        for p in packets {
+            decoded = reassembler.ingestMessage(p)
+        }
+        #expect(decoded == .clipboard(BSyncClipboardPayload(text: longText)))
+
+        // OTP code pattern matching (4-8 digits, trimmed).
+        #expect(ClipboardSyncHelper.isOtpCode("4829") == true)
+        #expect(ClipboardSyncHelper.isOtpCode(" 482910\n") == true)
+        #expect(ClipboardSyncHelper.isOtpCode("12345678") == true)
+        #expect(ClipboardSyncHelper.isOtpCode("123") == false)
+        #expect(ClipboardSyncHelper.isOtpCode("123456789") == false)
+        #expect(ClipboardSyncHelper.isOtpCode("48a910") == false)
+    }
+
     private func makePackets(for event: BSyncEvent, messageId: UInt8, maxBodyBytes: Int) throws -> [Data] {
         let json = try JSONEncoder().encode(event)
         return makePackets(forJsonData: json, messageId: messageId, maxBodyBytes: maxBodyBytes)

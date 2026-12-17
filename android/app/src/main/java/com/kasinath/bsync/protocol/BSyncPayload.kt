@@ -1,6 +1,7 @@
 package com.kasinath.bsync.protocol
 
 import org.json.JSONObject
+import java.util.Base64
 
 enum class BSyncEventType(val wireValue: String) {
     NOTIFICATION("notification"),
@@ -45,6 +46,15 @@ data class BSyncClipboardPayload(
 ) {
     fun toJsonBytes(): ByteArray {
         val capped = ClipboardSyncHelper.capUtf8(text)
+        val utf8Bytes = capped.toByteArray(Charsets.UTF_8)
+        if (utf8Bytes.size > BSyncProtocol.CLIPBOARD_COMPRESSION_THRESHOLD_BYTES) {
+            val compressed = ClipboardSyncHelper.compressZlib(utf8Bytes)
+            if (compressed != null) {
+                val base64 = Base64.getEncoder().encodeToString(compressed)
+                return """{"type":"clipboard","text":"${escapeJsonString(base64)}","compressed":true}"""
+                    .toByteArray(Charsets.UTF_8)
+            }
+        }
         return """{"type":"clipboard","text":"${escapeJsonString(capped)}"}"""
             .toByteArray(Charsets.UTF_8)
     }
@@ -104,9 +114,24 @@ object BSyncCommandParser {
 
         if (TYPE_FIELD_REGEX.find(jsonText)?.groupValues?.getOrNull(1) == TYPE_CLIPBOARD) {
             val extracted = extractJsonStringField(jsonText, "text") ?: return null
-            return IncomingCommand.Clipboard(extracted)
+            val isCompressed = extractJsonBooleanField(jsonText, "compressed")
+            val decodedText = if (isCompressed) {
+                val compressedBytes = runCatching {
+                    Base64.getDecoder().decode(extracted)
+                }.getOrNull() ?: return null
+                val decompressed = ClipboardSyncHelper.decompressZlib(compressedBytes) ?: return null
+                ClipboardSyncHelper.capUtf8(decompressed.toString(Charsets.UTF_8))
+            } else {
+                ClipboardSyncHelper.capUtf8(extracted)
+            }
+            return IncomingCommand.Clipboard(decodedText)
         }
         return null
+    }
+
+    internal fun extractJsonBooleanField(jsonText: String, key: String): Boolean {
+        val boolPattern = Regex(""""${Regex.escape(key)}"\s*:\s*(true|false)""")
+        return boolPattern.find(jsonText)?.groupValues?.getOrNull(1) == "true"
     }
 
     internal fun extractJsonStringField(jsonText: String, key: String): String? {

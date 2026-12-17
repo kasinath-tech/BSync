@@ -49,7 +49,7 @@ class ClipboardReaderActivity : Activity() {
             }.getOrNull()
 
             if (!text.isNullOrBlank()) {
-                BSyncForegroundService.sendClipboardText(applicationContext, text, force = false)
+                BSyncForegroundService.sendClipboardTextDebounced(applicationContext, text)
             }
         }
 

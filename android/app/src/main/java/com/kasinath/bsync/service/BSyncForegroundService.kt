@@ -34,6 +34,7 @@ import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ble.BleStatusSnapshot
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.protocol.BSyncBatteryPayload
+import com.kasinath.bsync.protocol.ClipboardSyncHelper
 import com.kasinath.bsync.protocol.ClipboardSyncTracker
 import com.kasinath.bsync.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,8 @@ class BSyncForegroundService : Service() {
         private const val ACTION_REFRESH = "com.kasinath.bsync.ACTION_REFRESH"
         private const val ACTION_STOP_RINGING = "com.kasinath.bsync.ACTION_STOP_RINGING"
         private const val RING_DURATION_MS = 10_000L
+        private const val CLIPBOARD_DEBOUNCE_MS = 250L
+        private const val OTP_AUTO_CLEAR_DELAY_MS = 60_000L
 
         private val _bleStatus = MutableStateFlow(BleStatusSnapshot(BleServerStatus.STOPPED))
         val bleStatus: StateFlow<BleStatusSnapshot> = _bleStatus.asStateFlow()
@@ -149,6 +152,14 @@ class BSyncForegroundService : Service() {
             return ClipboardSendResult.SENT
         }
 
+        fun sendClipboardTextDebounced(context: Context, text: String) {
+            if (text.isEmpty()) return
+            if (!isBluetoothAvailable(context)) return
+            val instance = activeInstance ?: return
+            if (instance.bleGattServer.status.value.status != BleServerStatus.CONNECTED) return
+            instance.scheduleDebouncedClipboardSend(text)
+        }
+
         fun hasRequiredBluetoothPermissions(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 ContextCompat.checkSelfPermission(
@@ -198,6 +209,16 @@ class BSyncForegroundService : Service() {
     private var activeRingtone: Ringtone? = null
     private val autoStopRingRunnable = Runnable { stopRinging() }
 
+    @Volatile
+    private var pendingClipboardText: String? = null
+    private val clipboardSendDebounceRunnable = Runnable { flushPendingClipboardSend() }
+
+    @Volatile
+    private var pendingOtpHash: String? = null
+    @Volatile
+    private var pendingOtpClipTimestamp: Long = -1L
+    private val otpAutoClearRunnable = Runnable { clearPendingOtpClipboardIfUnchanged() }
+
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (!BSyncPreferences.isSyncEnabled(this)) return@OnPrimaryClipChangedListener
         if (!BSyncPreferences.isClipboardSyncEnabled(this)) return@OnPrimaryClipChangedListener
@@ -208,7 +229,7 @@ class BSyncForegroundService : Service() {
         val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return@OnPrimaryClipChangedListener
         if (text.isEmpty()) return@OnPrimaryClipChangedListener
 
-        sendClipboardText(applicationContext, text, force = false)
+        sendClipboardTextDebounced(applicationContext, text)
     }
 
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -295,6 +316,11 @@ class BSyncForegroundService : Service() {
             activeInstance = null
         }
         stopRinging()
+        mainHandler.removeCallbacks(clipboardSendDebounceRunnable)
+        pendingClipboardText = null
+        mainHandler.removeCallbacks(otpAutoClearRunnable)
+        pendingOtpHash = null
+        pendingOtpClipTimestamp = -1L
         unregisterClipboardListener()
         unregisterBatteryReceiver()
         BSyncEventBus.unregister(eventListener)
@@ -483,6 +509,8 @@ class BSyncForegroundService : Service() {
     private fun suspendForBluetoothOff() {
         val work = {
             isBluetoothSuspended = true
+            mainHandler.removeCallbacks(clipboardSendDebounceRunnable)
+            pendingClipboardText = null
             bleGattServer.pauseForBluetoothOff()
             unregisterClipboardListener()
             unregisterBatteryReceiver()
@@ -518,17 +546,86 @@ class BSyncForegroundService : Service() {
         updateNotification()
     }
 
+    private fun scheduleDebouncedClipboardSend(text: String) {
+        pendingClipboardText = text
+        mainHandler.removeCallbacks(clipboardSendDebounceRunnable)
+        mainHandler.postDelayed(clipboardSendDebounceRunnable, CLIPBOARD_DEBOUNCE_MS)
+    }
+
+    private fun flushPendingClipboardSend() {
+        val text = pendingClipboardText ?: return
+        pendingClipboardText = null
+        if (!BSyncPreferences.isSyncEnabled(this)) return
+        if (!BSyncPreferences.isClipboardSyncEnabled(this)) return
+        if (!isBluetoothAvailable(this)) return
+        if (bleGattServer.status.value.status != BleServerStatus.CONNECTED) return
+
+        val capped = clipboardTracker.prepareOutgoing(text, force = false) ?: return
+        bleGattServer.enqueueClipboardText(capped)
+    }
+
     private fun handleIncomingClipboard(text: String) {
         if (!BSyncPreferences.isSyncEnabled(this)) return
         if (!BSyncPreferences.isClipboardSyncEnabled(this)) return
         if (!isBluetoothAvailable(this)) return
 
         val accepted = clipboardTracker.acceptIncoming(text) ?: return
+        mainHandler.removeCallbacks(clipboardSendDebounceRunnable)
+        pendingClipboardText = null
+
         val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         lastMacClipWriteElapsedMs = SystemClock.elapsedRealtime()
         runCatching {
             clipboardManager.setPrimaryClip(ClipData.newPlainText("BSync", accepted))
         }
+        val writtenTimestamp = runCatching { clipboardManager.primaryClipDescription?.timestamp }
+            .getOrNull() ?: -1L
+        scheduleOtpAutoClearIfNeeded(accepted, writtenTimestamp)
+    }
+
+    private fun scheduleOtpAutoClearIfNeeded(text: String, writtenTimestamp: Long) {
+        mainHandler.removeCallbacks(otpAutoClearRunnable)
+        pendingOtpHash = null
+        pendingOtpClipTimestamp = -1L
+
+        if (!ClipboardSyncHelper.isOtpCode(text)) return
+        pendingOtpHash = ClipboardSyncHelper.sha256Hex(text)
+        pendingOtpClipTimestamp = writtenTimestamp
+        mainHandler.postDelayed(otpAutoClearRunnable, OTP_AUTO_CLEAR_DELAY_MS)
+    }
+
+    private fun clearPendingOtpClipboardIfUnchanged() {
+        val expectedHash = pendingOtpHash ?: return
+        val expectedTimestamp = pendingOtpClipTimestamp
+        pendingOtpHash = null
+        pendingOtpClipTimestamp = -1L
+
+        val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val readableClip = runCatching { manager.primaryClip }.getOrNull()
+        val matchesCurrent = if (readableClip != null && readableClip.itemCount > 0) {
+            val currentText = readableClip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+            val currentHash = ClipboardSyncHelper.sha256Hex(ClipboardSyncHelper.capUtf8(currentText))
+            currentHash == expectedHash
+        } else {
+            val desc = runCatching { manager.primaryClipDescription }.getOrNull()
+            desc != null &&
+                desc.label == "BSync" &&
+                expectedTimestamp > 0L &&
+                desc.timestamp == expectedTimestamp &&
+                clipboardTracker.matchesLastReceivedHash(expectedHash)
+        }
+
+        if (!matchesCurrent) return
+
+        runCatching {
+            lastMacClipWriteElapsedMs = SystemClock.elapsedRealtime()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.clearPrimaryClip()
+            } else {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        }
+        clipboardTracker.clearIfMatching(expectedHash)
     }
 
     private fun updateNotification() {

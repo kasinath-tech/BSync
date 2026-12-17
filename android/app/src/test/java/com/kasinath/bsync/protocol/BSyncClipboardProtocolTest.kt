@@ -1,6 +1,7 @@
 package com.kasinath.bsync.protocol
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +20,8 @@ class BSyncClipboardProtocolTest {
     fun clipboardPayloadRoundTripsThroughChunkerReassemblerAndParser() {
         val original = "OTP: \"482910\"\nLine 2 \\ path\t🔑"
         val jsonBytes = BSyncClipboardPayload(original).toJsonBytes()
+        assertFalse(jsonBytes.toString(Charsets.UTF_8).contains(""""compressed":true"""))
+
         val chunker = BlePacketChunker()
         val reassembler = BlePacketReassembler()
 
@@ -32,6 +35,35 @@ class BSyncClipboardProtocolTest {
 
         val parsed = BSyncCommandParser.parseIncoming(assembled)
         assertEquals(IncomingCommand.Clipboard(original), parsed)
+    }
+
+    @Test
+    fun longClipboardPayloadCompressesWithZlibAndDecompressesLosslessly() {
+        val longText = "BSync v2.0.0 compressed clipboard test payload. ".repeat(10)
+        val jsonBytes = BSyncClipboardPayload(longText).toJsonBytes()
+        val jsonString = jsonBytes.toString(Charsets.UTF_8)
+        assertTrue(jsonString.contains(""""compressed":true"""))
+        assertTrue(jsonBytes.size < longText.toByteArray(Charsets.UTF_8).size)
+
+        val chunker = BlePacketChunker()
+        val reassembler = BlePacketReassembler()
+        val chunks = chunker.chunkWithMessageId(jsonBytes, negotiatedMtu = 512, messageId = 15)
+        assertEquals(1, chunks.size)
+
+        val assembled = reassembler.ingest(chunks.first())
+        val parsed = BSyncCommandParser.parseIncoming(assembled)
+        assertEquals(IncomingCommand.Clipboard(longText), parsed)
+    }
+
+    @Test
+    fun otpPatternDetectsFourToEightDigitCodesOnly() {
+        assertTrue(ClipboardSyncHelper.isOtpCode("4829"))
+        assertTrue(ClipboardSyncHelper.isOtpCode(" 482910 \n"))
+        assertTrue(ClipboardSyncHelper.isOtpCode("12345678"))
+        assertFalse(ClipboardSyncHelper.isOtpCode("123"))
+        assertFalse(ClipboardSyncHelper.isOtpCode("123456789"))
+        assertFalse(ClipboardSyncHelper.isOtpCode("48a910"))
+        assertFalse(ClipboardSyncHelper.isOtpCode(""))
     }
 
     @Test

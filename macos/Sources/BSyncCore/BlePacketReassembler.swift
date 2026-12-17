@@ -42,8 +42,9 @@ public final class BlePacketReassembler: @unchecked Sendable {
                 )
             }
             if envelope.type == "clipboard",
-               let clipboard = try? decoder.decode(BSyncClipboardPayload.self, from: completePayload) {
-                return .clipboard(clipboard)
+               let clipboard = try? decoder.decode(BSyncClipboardPayload.self, from: completePayload),
+               let text = clipboard.decodedText() {
+                return .clipboard(BSyncClipboardPayload(text: text))
             }
         }
         if let event = try? decoder.decode(BSyncEvent.self, from: completePayload) {
