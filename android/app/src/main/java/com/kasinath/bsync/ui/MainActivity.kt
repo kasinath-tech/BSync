@@ -1,7 +1,5 @@
 package com.kasinath.bsync.ui
 
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -9,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,7 +38,6 @@ import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -63,13 +59,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ui.theme.BSyncColors
 import com.kasinath.bsync.ui.theme.BSyncTheme
 
 class MainActivity : ComponentActivity() {
-    private val mainViewModel: MainViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -78,36 +73,14 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             BSyncTheme {
-                BSyncScreen(
-                    viewModel = mainViewModel,
-                    onSendClipboard = {
-                        mainViewModel.sendClipboardNow(readPrimaryClipboardText())
-                    }
-                )
+                BSyncScreen()
             }
         }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            mainViewModel.sendClipboardFromFocus(readPrimaryClipboardText())
-        }
-    }
-
-    private fun readPrimaryClipboardText(): String? {
-        val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-        val clip = clipboardManager.primaryClip ?: return null
-        if (clip.itemCount == 0) return null
-        return clip.getItemAt(0).coerceToText(this)?.toString()
     }
 }
 
 @Composable
-private fun BSyncScreen(
-    viewModel: MainViewModel,
-    onSendClipboard: () -> Unit
-) {
+private fun BSyncScreen(viewModel: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -169,12 +142,7 @@ private fun BSyncScreen(
 
         ClipboardSyncCard(
             enabled = uiState.clipboardSyncEnabled,
-            canSend = !uiState.isBluetoothOff &&
-                uiState.syncEnabled &&
-                uiState.bleStatus.status == BleServerStatus.CONNECTED,
-            feedbackText = uiState.clipboardSendFeedback,
-            onToggle = { enabled -> viewModel.setClipboardSyncEnabled(enabled) },
-            onSendClipboard = onSendClipboard
+            onToggle = { enabled -> viewModel.setClipboardSyncEnabled(enabled) }
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -221,6 +189,14 @@ private fun BSyncScreen(
                         PermissionHelper.openAppSettings(context)
                     }
                 }
+            )
+
+            PermissionChecklistCard(
+                icon = Icons.Rounded.ContentCopy,
+                title = "Background Clipboard Access",
+                subtitle = "Automatically syncs copied text in the background",
+                granted = uiState.permissions.backgroundClipboardAccessGranted,
+                onClick = { PermissionHelper.openAccessibilitySettings(context) }
             )
 
             PermissionChecklistCard(
@@ -432,10 +408,7 @@ private fun MasterToggleCard(
 @Composable
 private fun ClipboardSyncCard(
     enabled: Boolean,
-    canSend: Boolean,
-    feedbackText: String?,
-    onToggle: (Boolean) -> Unit,
-    onSendClipboard: () -> Unit
+    onToggle: (Boolean) -> Unit
 ) {
     Surface(
         color = BSyncColors.Surface,
@@ -443,95 +416,50 @@ private fun ClipboardSyncCard(
         border = BorderStroke(1.dp, BSyncColors.CardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggle(!enabled) }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggle(!enabled) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Clipboard Sync",
-                        color = BSyncColors.PrimaryText,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (enabled) {
-                            "Syncs plain text (up to 8 KB) with your Mac"
-                        } else {
-                            "Clipboard sync paused"
-                        },
-                        color = BSyncColors.SecondaryText,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = BSyncColors.Background,
-                        checkedTrackColor = BSyncColors.PrimaryText,
-                        checkedBorderColor = BSyncColors.PrimaryText,
-                        uncheckedThumbColor = BSyncColors.SecondaryText,
-                        uncheckedTrackColor = BSyncColors.TrackOff,
-                        uncheckedBorderColor = BSyncColors.ElevatedBorder
-                    )
-                )
-            }
-
-            HorizontalDivider(color = BSyncColors.CardBorder, thickness = 1.dp)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .weight(1f)
+                    .padding(end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = feedbackText ?: "Sends on app focus or via Share → Send to Mac",
-                    color = if (feedbackText != null) BSyncColors.PrimaryText else BSyncColors.SecondaryText,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
+                    text = "Clipboard Sync",
+                    color = BSyncColors.PrimaryText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
-
-                Button(
-                    onClick = onSendClipboard,
-                    enabled = canSend,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BSyncColors.PrimaryText,
-                        contentColor = BSyncColors.Background,
-                        disabledContainerColor = BSyncColors.CardBorder,
-                        disabledContentColor = BSyncColors.SecondaryText
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Send Clipboard",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Text(
+                    text = if (enabled) {
+                        "Syncs plain text (up to 8 KB) with your Mac"
+                    } else {
+                        "Clipboard sync paused"
+                    },
+                    color = BSyncColors.SecondaryText,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
+                )
             }
+
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = BSyncColors.Background,
+                    checkedTrackColor = BSyncColors.PrimaryText,
+                    checkedBorderColor = BSyncColors.PrimaryText,
+                    uncheckedThumbColor = BSyncColors.SecondaryText,
+                    uncheckedTrackColor = BSyncColors.TrackOff,
+                    uncheckedBorderColor = BSyncColors.ElevatedBorder
+                )
+            )
         }
     }
 }

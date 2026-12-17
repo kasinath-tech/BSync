@@ -13,9 +13,6 @@ import com.kasinath.bsync.ble.BleServerStatus
 import com.kasinath.bsync.ble.BleStatusSnapshot
 import com.kasinath.bsync.data.BSyncPreferences
 import com.kasinath.bsync.service.BSyncForegroundService
-import com.kasinath.bsync.service.ClipboardSendResult
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +22,6 @@ import kotlinx.coroutines.launch
 data class MainUiState(
     val syncEnabled: Boolean = true,
     val clipboardSyncEnabled: Boolean = true,
-    val clipboardSendFeedback: String? = null,
     val bleStatus: BleStatusSnapshot = BleStatusSnapshot(BleServerStatus.STOPPED),
     val bluetoothEnabled: Boolean = true,
     val isRinging: Boolean = false,
@@ -49,7 +45,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
-    private var feedbackJob: Job? = null
 
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -141,31 +136,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(clipboardSyncEnabled = enabled) }
         if (!enabled) {
             BSyncForegroundService.clipboardTracker.reset()
-        }
-    }
-
-    fun sendClipboardFromFocus(text: String?) {
-        if (text.isNullOrEmpty()) return
-        val state = _uiState.value
-        if (!state.syncEnabled || !state.clipboardSyncEnabled || state.isBluetoothOff) return
-        BSyncForegroundService.sendClipboardText(getApplication(), text, force = false)
-    }
-
-    fun sendClipboardNow(text: String?) {
-        val feedback = when (
-            BSyncForegroundService.sendClipboardText(getApplication(), text.orEmpty(), force = true)
-        ) {
-            ClipboardSendResult.SENT -> "Sent to Mac"
-            ClipboardSendResult.EMPTY -> "Clipboard empty"
-            ClipboardSendResult.BLUETOOTH_OFF -> "Bluetooth Off"
-            ClipboardSendResult.NOT_CONNECTED -> "Mac not connected"
-            ClipboardSendResult.SKIPPED_DUPLICATE -> "Already synced"
-        }
-        _uiState.update { it.copy(clipboardSendFeedback = feedback) }
-        feedbackJob?.cancel()
-        feedbackJob = viewModelScope.launch {
-            delay(2_000L)
-            _uiState.update { it.copy(clipboardSendFeedback = null) }
         }
     }
 

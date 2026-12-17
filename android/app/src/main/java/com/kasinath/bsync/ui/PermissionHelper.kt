@@ -1,6 +1,7 @@
 package com.kasinath.bsync.ui
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
@@ -10,7 +11,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
+import com.kasinath.bsync.service.BSyncClipboardAccessibilityService
 import com.kasinath.bsync.service.BSyncForegroundService
 import com.kasinath.bsync.service.BSyncNotificationListener
 
@@ -18,7 +21,8 @@ data class PermissionChecklistState(
     val notificationListenerGranted: Boolean = false,
     val bluetoothPermissionsGranted: Boolean = false,
     val phoneStateGranted: Boolean = false,
-    val batteryOptimizationExempt: Boolean = false
+    val batteryOptimizationExempt: Boolean = false,
+    val backgroundClipboardAccessGranted: Boolean = false
 )
 
 object PermissionHelper {
@@ -28,7 +32,9 @@ object PermissionHelper {
             notificationListenerGranted = isNotificationListenerEnabled(context),
             bluetoothPermissionsGranted = BSyncForegroundService.hasRequiredBluetoothPermissions(context),
             phoneStateGranted = isPhoneStateGranted(context),
-            batteryOptimizationExempt = isIgnoringBatteryOptimizations(context)
+            batteryOptimizationExempt = isIgnoringBatteryOptimizations(context),
+            backgroundClipboardAccessGranted =
+                isClipboardAccessibilityServiceEnabled(context) || isReadLogsGranted(context)
         )
     }
 
@@ -56,6 +62,42 @@ object PermissionHelper {
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
         return powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun isReadLogsGranted(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_LOGS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isClipboardAccessibilityServiceEnabled(context: Context): Boolean {
+        val expectedComponent = ComponentName(context, BSyncClipboardAccessibilityService::class.java)
+        val accessibilityManager =
+            context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val activeServices = accessibilityManager
+            ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .orEmpty()
+        if (activeServices.any {
+                val info = it.resolveInfo?.serviceInfo
+                info != null &&
+                    info.packageName == expectedComponent.packageName &&
+                    info.name == expectedComponent.className
+            }
+        ) {
+            return true
+        }
+
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val flattened = expectedComponent.flattenToString()
+        val shortFlattened = expectedComponent.flattenToShortString()
+        return enabledServices.split(":").any { entry ->
+            entry.equals(flattened, ignoreCase = true) ||
+                entry.equals(shortFlattened, ignoreCase = true)
+        }
     }
 
     fun requiredBluetoothPermissions(): Array<String> {
@@ -89,6 +131,13 @@ object PermissionHelper {
 
     fun openNotificationListenerSettings(context: Context) {
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }

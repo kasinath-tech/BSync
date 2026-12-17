@@ -182,10 +182,25 @@ class BSyncForegroundService : Service() {
     @Volatile
     private var isBluetoothSuspended: Boolean = false
     private var batteryReceiverRegistered = false
+    private var clipboardManager: ClipboardManager? = null
+    private var isClipboardListenerRegistered = false
 
     private var ringMediaPlayer: MediaPlayer? = null
     private var activeRingtone: Ringtone? = null
     private val autoStopRingRunnable = Runnable { stopRinging() }
+
+    private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!BSyncPreferences.isSyncEnabled(this)) return@OnPrimaryClipChangedListener
+        if (!BSyncPreferences.isClipboardSyncEnabled(this)) return@OnPrimaryClipChangedListener
+        if (!isBluetoothAvailable(this)) return@OnPrimaryClipChangedListener
+
+        val clip = clipboardManager?.primaryClip ?: return@OnPrimaryClipChangedListener
+        if (clip.itemCount == 0) return@OnPrimaryClipChangedListener
+        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return@OnPrimaryClipChangedListener
+        if (text.isEmpty()) return@OnPrimaryClipChangedListener
+
+        sendClipboardText(applicationContext, text, force = false)
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -227,6 +242,7 @@ class BSyncForegroundService : Service() {
 
         if (!isBluetoothSuspended) {
             registerBatteryReceiver()
+            registerClipboardListenerIfPermitted()
         }
         BSyncEventBus.register(eventListener)
 
@@ -270,6 +286,7 @@ class BSyncForegroundService : Service() {
             activeInstance = null
         }
         stopRinging()
+        unregisterClipboardListener()
         unregisterBatteryReceiver()
         BSyncEventBus.unregister(eventListener)
         callStateMonitor.stop()
@@ -302,6 +319,27 @@ class BSyncForegroundService : Service() {
         if (!batteryReceiverRegistered) return
         runCatching { unregisterReceiver(batteryReceiver) }
         batteryReceiverRegistered = false
+    }
+
+    private fun registerClipboardListenerIfPermitted() {
+        if (isClipboardListenerRegistered) return
+        if (isBluetoothSuspended || !isBluetoothEnabled(this)) return
+        val hasReadLogs = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_LOGS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasReadLogs) return
+
+        val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboardManager = manager
+        manager.addPrimaryClipChangedListener(primaryClipListener)
+        isClipboardListenerRegistered = true
+    }
+
+    private fun unregisterClipboardListener() {
+        if (!isClipboardListenerRegistered) return
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(primaryClipListener) }
+        isClipboardListenerRegistered = false
     }
 
     private fun handleBatteryIntent(intent: Intent) {
@@ -437,6 +475,7 @@ class BSyncForegroundService : Service() {
         val work = {
             isBluetoothSuspended = true
             bleGattServer.pauseForBluetoothOff()
+            unregisterClipboardListener()
             unregisterBatteryReceiver()
             stopRinging()
             callStateMonitor.stop()
@@ -465,6 +504,7 @@ class BSyncForegroundService : Service() {
         isBluetoothSuspended = false
         bleGattServer.resumeForBluetoothOn()
         registerBatteryReceiver()
+        registerClipboardListenerIfPermitted()
         callStateMonitor.start()
         updateNotification()
     }
