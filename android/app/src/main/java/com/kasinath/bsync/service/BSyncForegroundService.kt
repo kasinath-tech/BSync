@@ -25,6 +25,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.kasinath.bsync.R
@@ -69,6 +70,14 @@ class BSyncForegroundService : Service() {
         val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
 
         val clipboardTracker = ClipboardSyncTracker()
+
+        @Volatile
+        private var lastMacClipWriteElapsedMs: Long = 0L
+
+        fun isRecentMacClipboardWrite(): Boolean {
+            val last = lastMacClipWriteElapsedMs
+            return last > 0L && (SystemClock.elapsedRealtime() - last) <= 400L
+        }
 
         @Volatile
         private var activeInstance: BSyncForegroundService? = null
@@ -516,6 +525,7 @@ class BSyncForegroundService : Service() {
 
         val accepted = clipboardTracker.acceptIncoming(text) ?: return
         val clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        lastMacClipWriteElapsedMs = SystemClock.elapsedRealtime()
         runCatching {
             clipboardManager.setPrimaryClip(ClipData.newPlainText("BSync", accepted))
         }
